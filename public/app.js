@@ -83,7 +83,10 @@
   let handsDetector = null;
   let handLoopRunning = false;
   let handInFlight = false;
+  let handErrorCount = 0;
   let lastGestureAction = 0;
+  let lastGestureName = '';
+  let handCursor = null; // { x, y, gesture, updatedAt }
 
   function showToast(msg, ms = 2200) {
     toastEl.textContent = msg;
@@ -736,7 +739,38 @@
     }
 
     drawFloatingCards();
+    drawHandCursor();
     drawCanvasWatermark();
+  }
+
+  // 在主画布上绘制手势实时光环（伸手即可看到跟随光点）
+  function drawHandCursor() {
+    if (!handCursor || Date.now() - handCursor.updatedAt > 600) return;
+    const { x, y, gesture } = handCursor;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const r = gesture === 'palm' ? 42 : gesture === 'fist' ? 28 : 20;
+    const color =
+      gesture === 'fist'
+        ? 'rgba(255, 110, 150, 0.85)'
+        : gesture === 'palm'
+        ? 'rgba(255, 220, 120, 0.9)'
+        : 'rgba(130, 220, 255, 0.9)';
+    const grad = ctx.createRadialGradient(x, y, 2, x, y, r);
+    grad.addColorStop(0, 'rgba(255, 255, 240, 0.95)');
+    grad.addColorStop(0.4, color);
+    grad.addColorStop(1, 'rgba(255, 200, 100, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.72 + Math.sin(Date.now() * 0.015) * 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // 一键录制画布视频（WebM）
@@ -793,57 +827,94 @@
     }
   }
 
-  // 加载可选摄像头手势（MediaPipe Hands CDN，失败自动降级）
+  // 加载可选摄像头手势（固定版本 MediaPipe Hands CDN + 错误显式提示 + 多源回退）
+  const MP_VERSION = '0.4.1675469240';
+  const MP_BASES = [
+    `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MP_VERSION}`,
+    `https://unpkg.com/@mediapipe/hands@${MP_VERSION}`,
+  ];
+  let activeMpBase = MP_BASES[0];
+
+  async function ensureMediaPipeLoaded() {
+    if (window.Hands) return true;
+    for (const base of MP_BASES) {
+      const ok = await loadScript(`${base}/hands.js`);
+      if (ok && window.Hands) {
+        activeMpBase = base;
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function toggleGesture() {
     if (state.gestureOn) {
       stopGesture();
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showToast('当前浏览器不支持摄像头，请直接点击屏幕放烟花');
+      showToast('当前浏览器不支持摄像头，请改用 Safari / Chrome（HTTPS）');
       return;
     }
     try {
       handsStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: 320, height: 240 },
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
       camVideo.srcObject = handsStream;
+      camVideo.setAttribute('playsinline', '');
+      camVideo.setAttribute('muted', '');
+      await new Promise((resolve) => {
+        if (camVideo.readyState >= 1) return resolve();
+        camVideo.onloadedmetadata = resolve;
+      });
       await camVideo.play();
+      camVideo.width = camVideo.videoWidth || 640;
+      camVideo.height = camVideo.videoHeight || 480;
+
       camBox.classList.remove('hidden');
       state.gestureOn = true;
+      handErrorCount = 0;
+      lastGestureName = '';
       gestureLabel.textContent = '正在加载手势模型…';
 
-      if (!window.Hands) {
-        await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+      const loaded = await ensureMediaPipeLoaded();
+      if (!loaded) {
+        gestureLabel.textContent = '手势模型加载失败（网络受限）';
+        showToast('手势模型 CDN 加载失败，请检查网络或直接点屏幕放烟花', 3200);
+        return;
       }
 
-      if (window.Hands) {
+      if (!handsDetector) {
         handsDetector = new window.Hands({
-          locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+          locateFile: (file) => `${activeMpBase}/${file}`,
         });
         handsDetector.setOptions({
           maxNumHands: 1,
-          modelComplexity: 0,
-          minDetectionConfidence: 0.6,
-          minTrackingConfidence: 0.55,
+          modelComplexity: 1,
+          minDetectionConfidence: 0.55,
+          minTrackingConfidence: 0.5,
         });
         handsDetector.onResults(onHandResults);
-        handLoopRunning = true;
-        gestureLabel.textContent = '张掌放烟花 / 握拳聚字';
-        runHandLoop();
-      } else {
-        gestureLabel.textContent = '模型加载失败，可点击放烟花';
       }
-    } catch {
+
+      handLoopRunning = true;
+      gestureLabel.textContent = '请把手伸入镜头…';
+      showToast('手势已开启：张掌放烟花 / 握拳聚字 / 食指连发', 2600);
+      runHandLoop();
+    } catch (err) {
       stopGesture();
-      showToast('未获得摄像头权限，已保持点击放烟花模式');
+      const msg = err && err.name === 'NotAllowedError'
+        ? '未获得摄像头权限，请在浏览器设置中允许摄像头'
+        : '摄像头启动失败，已保持点击放烟花模式';
+      showToast(msg, 3000);
     }
   }
 
   function stopGesture() {
     state.gestureOn = false;
     handLoopRunning = false;
+    handCursor = null;
     if (handsStream) {
       handsStream.getTracks().forEach((t) => t.stop());
       handsStream = null;
@@ -853,12 +924,20 @@
 
   async function runHandLoop() {
     if (!handLoopRunning) return;
-    if (handsDetector && camVideo.readyState >= 2 && !handInFlight) {
+    if (handsDetector && camVideo.readyState >= 2 && camVideo.videoWidth > 0 && !handInFlight) {
       handInFlight = true;
       try {
         await handsDetector.send({ image: camVideo });
-      } catch {
-        // 忽略单帧推理错误
+        handErrorCount = 0;
+      } catch (err) {
+        handErrorCount++;
+        console.warn('[Gesture] MediaPipe send error:', err);
+        if (handErrorCount >= 3) {
+          gestureLabel.textContent = '手势推理异常，请重试或点屏幕';
+          showToast('手势识别加载异常，建议刷新重试或用点击放烟花', 3000);
+          handLoopRunning = false;
+          return;
+        }
       } finally {
         handInFlight = false;
       }
@@ -866,59 +945,115 @@
     if (handLoopRunning) requestAnimationFrame(runHandLoop);
   }
 
+  const HAND_BONES = [
+    [0, 1], [1, 2], [2, 3], [3, 4],
+    [0, 5], [5, 6], [6, 7], [7, 8],
+    [5, 9], [9, 10], [10, 11], [11, 12],
+    [9, 13], [13, 14], [14, 15], [15, 16],
+    [13, 17], [17, 18], [18, 19], [19, 20],
+    [0, 17],
+  ];
+
+  function isFingerExtended(lm, tipIdx, pipIdx, mcpIdx) {
+    const wrist = lm[0];
+    const tipDist = Math.hypot(lm[tipIdx].x - wrist.x, lm[tipIdx].y - wrist.y);
+    const pipDist = Math.hypot(lm[pipIdx].x - wrist.x, lm[pipIdx].y - wrist.y);
+    const mcpDist = Math.hypot(lm[mcpIdx].x - wrist.x, lm[mcpIdx].y - wrist.y);
+    return tipDist > pipDist * 1.12 && tipDist > mcpDist * 1.25;
+  }
+
   function onHandResults(results) {
     const octx = camOverlay.getContext('2d');
-    camOverlay.width = camVideo.videoWidth || 320;
-    camOverlay.height = camVideo.videoHeight || 240;
-    octx.clearRect(0, 0, camOverlay.width, camOverlay.height);
+    const vw = camVideo.videoWidth || 320;
+    const vh = camVideo.videoHeight || 240;
+    if (camOverlay.width !== vw || camOverlay.height !== vh) {
+      camOverlay.width = vw;
+      camOverlay.height = vh;
+    }
+    octx.clearRect(0, 0, vw, vh);
 
     if (!results.multiHandLandmarks || !results.multiHandLandmarks.length) {
+      handCursor = null;
+      lastGestureName = '';
       gestureLabel.textContent = '把手伸进镜头试试';
       return;
     }
+
     const lm = results.multiHandLandmarks[0];
-    octx.fillStyle = '#f7d27a';
+    // 绘制骨架连线与关节点，方便肉眼确认追踪是否生效
+    octx.strokeStyle = 'rgba(247, 210, 122, 0.72)';
+    octx.lineWidth = 2;
+    octx.beginPath();
+    for (const [a, b] of HAND_BONES) {
+      octx.moveTo(lm[a].x * vw, lm[a].y * vh);
+      octx.lineTo(lm[b].x * vw, lm[b].y * vh);
+    }
+    octx.stroke();
+
+    octx.fillStyle = '#fff5cf';
     for (const p of lm) {
       octx.beginPath();
-      octx.arc(p.x * camOverlay.width, p.y * camOverlay.height, 3, 0, Math.PI * 2);
+      octx.arc(p.x * vw, p.y * vh, 2.8, 0, Math.PI * 2);
       octx.fill();
     }
 
-    // 使用指尖到腕部距离 > 指根到腕部距离 * 1.25 判断伸直，兼容不同镜头距离
-    const wrist = lm[0];
-    const pairs = [
-      [8, 6],
-      [12, 10],
-      [16, 14],
-      [20, 18],
-    ];
-    let extended = 0;
-    for (const [tip, pip] of pairs) {
-      const tipDist = Math.hypot(lm[tip].x - wrist.x, lm[tip].y - wrist.y);
-      const pipDist = Math.hypot(lm[pip].x - wrist.x, lm[pip].y - wrist.y);
-      if (tipDist > pipDist * 1.22) {
-        extended++;
-      }
-    }
+    const indexUp = isFingerExtended(lm, 8, 6, 5);
+    const middleUp = isFingerExtended(lm, 12, 10, 9);
+    const ringUp = isFingerExtended(lm, 16, 14, 13);
+    const pinkyUp = isFingerExtended(lm, 20, 18, 17);
+    const extendedCount = [indexUp, middleUp, ringUp, pinkyUp].filter(Boolean).length;
 
     const now = Date.now();
-    const indexTip = lm[8];
-    const tx = (1 - indexTip.x) * W; // 镜像映射到画布
-    const ty = indexTip.y * H * 0.72;
+    // 掌心/指尖镜像映射坐标到主画布
+    const palmX = (1 - (lm[0].x + lm[9].x) * 0.5) * W;
+    const palmY = ((lm[0].y + lm[9].y) * 0.5) * H * 0.75;
+    const tipX = (1 - lm[8].x) * W;
+    const tipY = lm[8].y * H * 0.75;
 
-    if (extended >= 4 && now - lastGestureAction > 450) {
+    let gesture = 'idle';
+    if (extendedCount >= 3) {
+      gesture = 'palm';
+    } else if (extendedCount === 0) {
+      gesture = 'fist';
+    } else if (indexUp && !middleUp && !ringUp && !pinkyUp) {
+      gesture = 'point';
+    } else if (indexUp && middleUp && !ringUp && !pinkyUp) {
+      gesture = 'peace';
+    }
+
+    handCursor = {
+      x: gesture === 'point' ? tipX : palmX,
+      y: gesture === 'point' ? tipY : palmY,
+      gesture,
+      updatedAt: now,
+    };
+
+    const switched = gesture !== lastGestureName;
+    if (gesture === 'palm' && (switched || now - lastGestureAction > 520)) {
       lastGestureAction = now;
-      gestureLabel.textContent = '张掌 · 绽放烟花';
-      launchFirework(tx, ty);
-      launchFirework(W * (0.2 + Math.random() * 0.6), H * (0.18 + Math.random() * 0.25));
-    } else if (extended === 0 && now - lastGestureAction > 2200) {
+      lastGestureName = gesture;
+      gestureLabel.textContent = '🖐 张掌 · 绽放烟花';
+      launchFirework(palmX, palmY);
+      launchFirework(W * (0.2 + Math.random() * 0.6), H * (0.16 + Math.random() * 0.28));
+    } else if (gesture === 'fist' && (switched || now - lastGestureAction > 1800)) {
       lastGestureAction = now;
-      gestureLabel.textContent = '握拳 · 凝聚主字';
-      triggerMorph(state.template === 'love' ? '' : state.mainText || '2027', 4200);
-    } else if (extended === 1 && now - lastGestureAction > 260) {
+      lastGestureName = gesture;
+      gestureLabel.textContent = '✊ 握拳 · 凝聚主字';
+      triggerMorph(state.template === 'love' ? '' : state.mainText || '2027', 4800);
+      showToast('✊ 握拳识别成功 · 粒子聚字中', 1400);
+    } else if (gesture === 'point' && now - lastGestureAction > 240) {
       lastGestureAction = now;
-      gestureLabel.textContent = '食指 · 指尖连发';
-      launchFirework(tx, ty);
+      lastGestureName = gesture;
+      gestureLabel.textContent = '☝️ 食指 · 指尖连发';
+      launchFirework(tipX, tipY);
+    } else if (gesture === 'peace' && (switched || now - lastGestureAction > 1200)) {
+      lastGestureAction = now;
+      lastGestureName = gesture;
+      gestureLabel.textContent = '✌️ 比耶 · 爱心齐射';
+      launchFirework(palmX, palmY, 'heart');
+      launchFinale();
+    } else if (gesture === 'idle') {
+      gestureLabel.textContent = `已识别手部（伸直 ${extendedCount} 指）`;
     }
   }
 
@@ -926,8 +1061,9 @@
     return new Promise((resolve) => {
       const s = document.createElement('script');
       s.src = src;
-      s.onload = resolve;
-      s.onerror = resolve;
+      s.crossOrigin = 'anonymous';
+      s.onload = () => resolve(true);
+      s.onerror = () => resolve(false);
       document.head.appendChild(s);
     });
   }
