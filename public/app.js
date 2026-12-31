@@ -49,9 +49,6 @@
 
   // 开关：是否启用「付费解锁无水印」按钮与演示水印（设为 true 即启用一人付收款拦截）
   const PAYWALL_ENABLED = false;
-  // 隐蔽测试开关：左上角 2.5 秒内连点 5 次，切换隐藏/显示水印与付费按钮
-  let secretTapCount = 0;
-  let secretTapTimer = null;
 
   let state = {
     template: 'countdown', // countdown | photos | love
@@ -1192,27 +1189,33 @@
     }
   }
 
-  // 事件绑定（首次点击页面任意位置自动解锁浏览器音频策略）
-  document.addEventListener('pointerdown', (e) => {
-    ensureAudio();
-    // 隐蔽触发：屏幕左上角（90x90px）2.5 秒内连续快速点击 5 次
-    if (e.clientX <= 90 && e.clientY <= 90) {
-      secretTapCount += 1;
+  // 隐蔽测试开关：连续快速点击顶部「2027 跨年烟火大会」标题 5 次（3 秒内），切换隐藏/显示水印与付费入口
+  let secretTapCount = 0;
+  let secretTapTimer = null;
+  function handleSecretTap() {
+    secretTapCount += 1;
+    clearTimeout(secretTapTimer);
+    secretTapTimer = setTimeout(() => {
+      secretTapCount = 0;
+    }, 3000);
+    if (secretTapCount >= 5) {
+      secretTapCount = 0;
       clearTimeout(secretTapTimer);
-      secretTapTimer = setTimeout(() => {
-        secretTapCount = 0;
-      }, 2500);
-      if (secretTapCount >= 5) {
-        secretTapCount = 0;
-        clearTimeout(secretTapTimer);
-        const unlockBtn = document.getElementById('btnUnlock');
-        const nextUnlocked = !state.unlocked;
-        setUnlocked(nextUnlocked);
-        if (unlockBtn) unlockBtn.classList.toggle('hidden', nextUnlocked);
-        showToast(nextUnlocked ? '已临时隐藏水印与付费入口' : '已恢复水印与付费入口', 1800);
-      }
+      const unlockBtn = document.getElementById('btnUnlock');
+      const nextUnlocked = !state.unlocked;
+      setUnlocked(nextUnlocked);
+      if (unlockBtn) unlockBtn.classList.toggle('hidden', nextUnlocked);
+      showToast(nextUnlocked ? '已临时隐藏水印与付费入口' : '已恢复水印与付费入口', 1800);
     }
+  }
+  heroBadge.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    ensureAudio();
+    handleSecretTap();
   });
+
+  // 事件绑定（首次点击页面任意位置自动解锁浏览器音频策略）
+  document.addEventListener('pointerdown', () => ensureAudio(), { once: true });
   document.addEventListener('touchstart', () => ensureAudio(), { once: true });
   window.addEventListener('resize', resize);
 

@@ -86,6 +86,8 @@ body {
   border: 1px solid var(--border);
   background: rgba(10, 12, 26, 0.45);
   backdrop-filter: blur(8px);
+  pointer-events: auto;
+  cursor: default;
 }
 
 .countdown-box {
