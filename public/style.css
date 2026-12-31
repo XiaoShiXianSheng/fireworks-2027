@@ -77,7 +77,10 @@ body {
 }
 
 .hero-badge {
-  display: inline-block;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto;
   padding: 4px 14px;
   border-radius: 999px;
   font-size: 13px;

@@ -78,7 +78,368 @@
   let morphParticles = [];
   let stars = [];
   let morphActiveUntil = 0;
+  let morphScrim = null;
+  let lastShowcase = Date.now();
   let audioCtx = null;
+
+  // ================= 视觉增强层（v2）=================
+  // 思路：用「预渲染光晕精灵 + 离屏天空合成 + 显式粒子尾迹」替代 shadowBlur / 逐帧重绘星空，
+  // 既不依赖昂贵的 canvas 模糊（安卓极度掉帧），又能得到电影级辉光、拖尾与层次。
+  const QUALITY = (() => {
+    const px = (window.innerWidth || 1024) * (window.innerHeight || 768);
+    if (px < 460000) return { maxSparks: 950, trail: 7, glow: 1.0, puffs: 32 };
+    if (px < 1000000) return { maxSparks: 1400, trail: 9, glow: 1.1, puffs: 40 };
+    return { maxSparks: 2200, trail: 11, glow: 1.25, puffs: 48 };
+  })();
+
+  const GLOW_BUCKET = 10;
+  let glowSprites = [];
+  let glowWhite = null;
+  let bgCanvas = null;
+  let skyStars = [];
+  let twinkles = [];
+  let nebulas = [];
+  let shootingStar = null;
+  let skylineBars = [];
+  let flashes = [];
+  let puffs = [];
+  let shake = 0;
+  let PARTICLE_SCALE = 1;
+
+  // 桌面横版专用底图（竖版 MP4 在 16:9 屏上裁切很难看，横屏改用电影感静帧 + 程序化烟花）
+  const bgPoster = new Image();
+  let bgPosterReady = false;
+  bgPoster.onload = () => {
+    bgPosterReady = true;
+    if (W >= H * 1.02) buildBackdrop();
+  };
+  bgPoster.src = './bg/desktop-2027.jpg';
+
+  function makeGlowSprite(hue) {
+    const S = 96;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const g = c.getContext('2d');
+    const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    grd.addColorStop(0, 'rgba(255,255,255,1)');
+    grd.addColorStop(0.16, `hsla(${hue},100%,92%,0.95)`);
+    grd.addColorStop(0.36, `hsla(${hue},100%,70%,0.42)`);
+    grd.addColorStop(0.64, `hsla(${hue},100%,58%,0.13)`);
+    grd.addColorStop(1, `hsla(${hue},100%,52%,0)`);
+    g.fillStyle = grd;
+    g.fillRect(0, 0, S, S);
+    return c;
+  }
+
+  function buildGlowSprites() {
+    glowSprites = [];
+    for (let h = 0; h < 360; h += GLOW_BUCKET) glowSprites.push(makeGlowSprite(h));
+    glowWhite = makeGlowSprite(50);
+  }
+
+  function spriteForHue(hue) {
+    if (!glowSprites.length) return glowWhite;
+    const h = ((hue % 360) + 360) % 360;
+    return glowSprites[Math.min(glowSprites.length - 1, Math.round(h / GLOW_BUCKET))];
+  }
+
+  function drawGlow(x, y, hue, radius, alpha) {
+    if (alpha <= 0.003 || radius <= 0.2) return;
+    const s = spriteForHue(hue) || glowWhite;
+    ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+    ctx.drawImage(s, x - radius, y - radius, radius * 2, radius * 2);
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------- 离屏天空（天空渐变 / 星云 / 静态星空 / 城市天际线 / 水面）----------
+  function initStars() {
+    skyStars = [];
+    twinkles = [];
+    const count = Math.min(240, Math.floor((W * H) / 5200));
+    for (let i = 0; i < count; i++) {
+      const star = {
+        x: Math.random() * W,
+        y: Math.random() * H * 0.8,
+        r: 0.4 + Math.random() * 1.3,
+        a: 0.18 + Math.random() * 0.6,
+        tint: Math.random() < 0.22 ? 200 : Math.random() < 0.3 ? 40 : 0,
+      };
+      skyStars.push(star);
+      if (i % 6 === 0) {
+        twinkles.push({ x: star.x, y: star.y, r: star.r, ph: Math.random() * Math.PI * 2, sp: 0.5 + Math.random() });
+      }
+    }
+  }
+
+  function initSkyline() {
+    skylineBars = [];
+    let x = -20;
+    const baseH = H * 0.84;
+    while (x < W + 40) {
+      const bw = 22 + Math.random() * 46;
+      const bh = 26 + Math.random() * (H * 0.14);
+      const isTower = Math.random() < 0.14;
+      skylineBars.push({
+        x,
+        w: bw,
+        h: isTower ? bh + H * 0.08 : bh,
+        tower: isTower,
+        winSeed: Math.random() * 100,
+      });
+      x += bw - 2;
+    }
+    state.skyline = skylineBars;
+  }
+
+  function drawPosterBackdrop(g) {
+    const iw = bgPoster.naturalWidth || 1920;
+    const ih = bgPoster.naturalHeight || 1080;
+    const s = Math.max(W / iw, H / ih) * 1.05;
+    const dw = iw * s;
+    const dh = ih * s;
+    g.drawImage(bgPoster, (W - dw) / 2, (H - dh) * 0.48, dw, dh);
+
+    const top = g.createLinearGradient(0, 0, 0, H * 0.44);
+    top.addColorStop(0, 'rgba(3,5,12,0.74)');
+    top.addColorStop(1, 'rgba(3,5,12,0)');
+    g.fillStyle = top;
+    g.fillRect(0, 0, W, H * 0.44);
+
+    const bottom = g.createLinearGradient(0, H * 0.52, 0, H);
+    bottom.addColorStop(0, 'rgba(3,5,12,0)');
+    bottom.addColorStop(1, 'rgba(2,3,8,0.92)');
+    g.fillStyle = bottom;
+    g.fillRect(0, H * 0.52, W, H * 0.48);
+
+    const vig = g.createRadialGradient(
+      W * 0.5, H * 0.48, Math.min(W, H) * 0.28,
+      W * 0.5, H * 0.48, Math.max(W, H) * 0.74
+    );
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,0.56)');
+    g.fillStyle = vig;
+    g.fillRect(0, 0, W, H);
+  }
+
+  function buildBackdrop() {
+    if (!W || !H) return;
+    const warm = state.template === 'love' ? '255,96,142' : state.template === 'photos' ? '255,176,92' : '255,178,96';
+    const cool = state.template === 'love' ? '140,90,255' : '96,124,255';
+    bgCanvas = document.createElement('canvas');
+    bgCanvas.width = Math.max(1, Math.floor(W * DPR));
+    bgCanvas.height = Math.max(1, Math.floor(H * DPR));
+    const g = bgCanvas.getContext('2d');
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const horizonY = H * 0.84;
+
+    // 横屏且有静帧底图：走电影感照片底
+    if (W >= H * 1.02 && bgPosterReady) {
+      drawPosterBackdrop(g);
+      return;
+    }
+
+    // 夜空渐变（顶部近黑 → 地平线带紫橙）
+    const sky = g.createLinearGradient(0, 0, 0, horizonY);
+    sky.addColorStop(0, '#04060f');
+    sky.addColorStop(0.35, '#070a1c');
+    sky.addColorStop(0.68, '#0d0d24');
+    sky.addColorStop(0.9, '#16112c');
+    sky.addColorStop(1, '#221634');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, W, horizonY + 2);
+
+    // 星云/银河雾带
+    nebulas = [];
+    for (let i = 0; i < 5; i++) {
+      const cx = ((i + 0.5) / 5) * W + (Math.random() * 60 - 30);
+      const cy = H * (0.08 + Math.random() * 0.3);
+      const r = Math.max(W, H) * (0.2 + Math.random() * 0.16);
+      const tint = i % 2 === 0 ? cool : warm;
+      const rg = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+      rg.addColorStop(0, `rgba(${tint},0.085)`);
+      rg.addColorStop(0.5, `rgba(${tint},0.035)`);
+      rg.addColorStop(1, `rgba(${tint},0)`);
+      g.fillStyle = rg;
+      g.fillRect(cx - r, cy - r, r * 2, r * 2);
+      nebulas.push({ x: cx, y: cy, r });
+    }
+
+    // 静态星点（闪烁星另由 drawTwinkles 实时绘制）
+    for (const s of skyStars) {
+      if (twinkles.some((t) => t.x === s.x && t.y === s.y)) continue;
+      g.fillStyle = s.tint
+        ? `hsla(${s.tint}, 70%, 88%, ${s.a})`
+        : `rgba(255,248,232,${s.a})`;
+      g.beginPath();
+      g.arc(s.x, s.y, s.r * 0.62, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // 地平线暖雾
+    const haze = g.createLinearGradient(0, horizonY - 260, 0, horizonY + 30);
+    haze.addColorStop(0, `rgba(${warm},0)`);
+    haze.addColorStop(0.62, `rgba(${warm},0.055)`);
+    haze.addColorStop(1, `rgba(${warm},0.2)`);
+    g.fillStyle = haze;
+    g.fillRect(0, horizonY - 260, W, 290);
+
+    // 城市天际线（带窗灯与轮廓层次）
+    for (const b of skylineBars) {
+      const top = horizonY - b.h;
+      const bodyGrad = g.createLinearGradient(0, top, 0, horizonY);
+      bodyGrad.addColorStop(0, 'rgba(9,12,26,0.98)');
+      bodyGrad.addColorStop(1, 'rgba(3,5,12,1)');
+      g.fillStyle = bodyGrad;
+      g.fillRect(b.x, top, b.w, b.h + 2);
+      if (b.tower) {
+        g.fillRect(b.x + b.w * 0.46, top - 34, Math.max(1.6, b.w * 0.08), 34);
+        g.fillStyle = 'rgba(255,120,110,0.85)';
+        g.fillRect(b.x + b.w * 0.46, top - 36, Math.max(1.6, b.w * 0.08), 2.4);
+      }
+      // 窗灯：稀疏暖光，越靠上越暗
+      for (let wy = top + 9; wy < horizonY - 10; wy += 11) {
+        for (let wx = b.x + 5; wx < b.x + b.w - 6; wx += 9) {
+          const rnd = Math.sin(wx * 12.7 + wy * 7.3 + b.winSeed);
+          if (rnd > 0.72) {
+            const depth = 1 - (horizonY - wy) / b.h;
+            g.fillStyle = rnd > 0.94 ? `rgba(255,236,190,${0.42 + depth * 0.4})` : `rgba(255,214,150,${0.16 + depth * 0.22})`;
+            g.fillRect(wx, wy, 1.8, 2.6);
+          }
+        }
+      }
+    }
+
+    // 湖面：与地平线暖光对应的镜面反射
+    const water = g.createLinearGradient(0, horizonY, 0, H);
+    water.addColorStop(0, '#0a0d1e');
+    water.addColorStop(0.35, '#05070f');
+    water.addColorStop(1, '#010206');
+    g.fillStyle = water;
+    g.fillRect(0, horizonY, W, H - horizonY);
+
+    const refl = g.createLinearGradient(0, horizonY, 0, H);
+    refl.addColorStop(0, `rgba(${warm},0.16)`);
+    refl.addColorStop(0.4, `rgba(${warm},0.05)`);
+    refl.addColorStop(1, `rgba(${warm},0)`);
+    g.fillStyle = refl;
+    g.fillRect(W * 0.18, horizonY, W * 0.64, H - horizonY);
+
+    // 水面波光
+    for (let i = 0; i < 18; i++) {
+      const ry = horizonY + 6 + i * ((H - horizonY) / 18);
+      const rw = W * (0.3 - i * 0.013);
+      g.fillStyle = `rgba(255,208,140,${0.05 - i * 0.0022})`;
+      g.fillRect(W / 2 - rw / 2 + Math.sin(i * 1.7) * 22, ry, Math.max(30, rw), 1.2);
+    }
+  }
+
+  function drawTwinkles(now) {
+    ctx.globalCompositeOperation = 'lighter';
+    for (const t of twinkles) {
+      const a = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(now * 0.0016 * t.sp + t.ph));
+      drawGlow(t.x, t.y, 48, t.r * 4.2, a * 0.38);
+    }
+    // 偶尔一颗流星
+    if (!shootingStar && Math.random() < 0.0016) {
+      shootingStar = {
+        x: Math.random() * W * 0.7,
+        y: Math.random() * H * 0.25,
+        vx: 6 + Math.random() * 4,
+        vy: 2 + Math.random() * 1.6,
+        life: 1,
+      };
+    }
+    if (shootingStar) {
+      const s = shootingStar;
+      s.x += s.vx;
+      s.y += s.vy;
+      s.life -= 0.012;
+      if (s.life <= 0 || s.x > W + 60 || s.y > H * 0.5) {
+        shootingStar = null;
+      } else {
+        ctx.globalAlpha = Math.max(0, s.life) * 0.8;
+        ctx.strokeStyle = 'rgba(220,232,255,0.9)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(s.x - s.vx * 7, s.y - s.vy * 7);
+        ctx.stroke();
+        drawGlow(s.x, s.y, 40, 7, Math.max(0, s.life) * 0.9);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // ---------- 爆炸闪光 / 烟尘 ----------
+  function addFlash(x, y, hue, power) {
+    flashes.push({ x, y, hue, t: 0, life: 24 + Math.random() * 10, power: power || 1 });
+    if (flashes.length > 20) flashes.shift();
+  }
+
+  function addPuffs(x, y, hue) {
+    const n = 3;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.3 + Math.random() * 0.9;
+      puffs.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 0.2,
+        r: (52 + Math.random() * 46) * PARTICLE_SCALE,
+        t: 0,
+        life: 70 + Math.random() * 55,
+        hue,
+      });
+    }
+    if (puffs.length > 24) puffs.splice(0, puffs.length - 24);
+  }
+
+  function drawFlashes() {
+    for (let i = flashes.length - 1; i >= 0; i--) {
+      const f = flashes[i];
+      f.t += 1;
+      const p = f.t / f.life;
+      if (p >= 1) {
+        flashes.splice(i, 1);
+        continue;
+      }
+      const ease = 1 - Math.pow(1 - p, 2.4);
+      // 爆点核心强光 + 一层大范围暖光把天空"点亮"，真实烟花在夜里就是这个效果
+      drawGlow(f.x, f.y, f.hue, (26 + ease * 120 * f.power) * PARTICLE_SCALE, (1 - p) * 0.55 * f.power);
+      drawGlow(f.x, f.y, 42, (110 + ease * 330 * f.power) * PARTICLE_SCALE, (1 - p) * 0.09 * f.power);
+    }
+  }
+
+  function drawPuffs() {
+    if (!puffs.length) return;
+    ctx.globalCompositeOperation = 'source-over';
+    for (let i = puffs.length - 1; i >= 0; i--) {
+      const p = puffs[i];
+      p.t += 1;
+      const k = p.t / p.life;
+      if (k >= 1) {
+        puffs.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vx *= 0.985;
+      p.vy = p.vy * 0.985 - 0.005;
+      p.r *= 1.006;
+      const a = 0.075 * (1 - k) * Math.min(1, k * 6);
+      const grd = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+      grd.addColorStop(0, `hsla(${p.hue}, 30%, 66%, ${a})`);
+      grd.addColorStop(0.55, `hsla(228, 26%, 46%, ${a * 0.6})`);
+      grd.addColorStop(1, 'hsla(228, 26%, 30%, 0)');
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+  }
 
   // 录屏相关
   let recorder = null;
@@ -110,74 +471,12 @@
     canvas.width = Math.floor(W * DPR);
     canvas.height = Math.floor(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    // 大屏按面积等比放大粒子，避免 2K 屏上烟花变成一团小芝麻
+    PARTICLE_SCALE = Math.max(0.9, Math.min(1.9, Math.sqrt((W * H) / (1440 * 900))));
+    if (!glowSprites.length) buildGlowSprites();
     initStars();
     initSkyline();
-  }
-
-  function initSkyline() {
-    const bars = [];
-    let x = 0;
-    const baseH = H * 0.84;
-    while (x < W + 40) {
-      const bw = 24 + Math.random() * 44;
-      const bh = 28 + Math.random() * (H * 0.14);
-      const isTower = Math.random() < 0.14;
-      bars.push({
-        x,
-        w: bw,
-        h: isTower ? bh + H * 0.08 : bh,
-        baseH,
-        spire: isTower,
-        winSeed: Math.random() * 100,
-      });
-      x += bw - 2;
-    }
-    state.skyline = bars;
-  }
-
-  function drawSkyline() {
-    if (state.bgVideoActive) return;
-    const horizonY = H * 0.84;
-    // 远景城市暖光氛围
-    const glow = ctx.createLinearGradient(0, horizonY - 120, 0, horizonY);
-    glow.addColorStop(0, 'rgba(255, 160, 70, 0)');
-    glow.addColorStop(1, state.template === 'love' ? 'rgba(255, 94, 138, 0.18)' : 'rgba(255, 180, 90, 0.16)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, horizonY - 120, W, 120);
-
-    // 建筑剪影
-    ctx.fillStyle = 'rgba(5, 7, 16, 0.96)';
-    for (const b of state.skyline) {
-      const top = horizonY - b.h;
-      ctx.fillRect(b.x, top, b.w, b.h + 2);
-      if (b.spire) {
-        ctx.fillRect(b.x + b.w * 0.45, top - 28, Math.max(2, b.w * 0.1), 28);
-      }
-      // 微弱灯火
-      ctx.fillStyle = 'rgba(255, 224, 150, 0.24)';
-      for (let wy = top + 10; wy < horizonY - 8; wy += 12) {
-        for (let wx = b.x + 6; wx < b.x + b.w - 6; wx += 10) {
-          if (Math.sin(wx * 12.7 + wy * 7.3 + b.winSeed) > 0.62) {
-            ctx.fillRect(wx, wy, 2.5, 3.5);
-          }
-        }
-      }
-      ctx.fillStyle = 'rgba(5, 7, 16, 0.96)';
-    }
-
-    // 湖面暗影与倒影波光
-    const waterGrad = ctx.createLinearGradient(0, horizonY, 0, H);
-    waterGrad.addColorStop(0, '#070a18');
-    waterGrad.addColorStop(1, '#020308');
-    ctx.fillStyle = waterGrad;
-    ctx.fillRect(0, horizonY, W, H - horizonY);
-
-    ctx.fillStyle = 'rgba(255, 210, 120, 0.08)';
-    for (let i = 0; i < 14; i++) {
-      const ry = horizonY + 8 + i * ((H - horizonY) / 14);
-      const rw = W * (0.28 - i * 0.014);
-      ctx.fillRect(W / 2 - rw / 2 + Math.sin(Date.now() * 0.001 + i) * 18, ry, Math.max(40, rw), 1.5);
-    }
+    buildBackdrop();
   }
 
   function tryLoadTemplateVideo(tpl) {
@@ -216,33 +515,64 @@
     const vw = bgVideo.videoWidth;
     const vh = bgVideo.videoHeight;
     if (!vw || !vh) return false;
-    const scale = Math.max(W / vw, H / vh);
-    const dw = vw * scale;
-    const dh = vh * scale;
-    const dx = (W - dw) / 2;
-    const dy = (H - dh) / 2;
+    // 桌面横屏用静帧底图时，不再叠加竖版视频（否则会出现生硬的竖条裁切）
+    if (W >= H * 1.02 && bgPosterReady) return false;
     ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 0.88;
-    ctx.drawImage(bgVideo, dx, dy, dw, dh);
     ctx.globalAlpha = 1;
-    // 压暗一层薄雾让粒子和文字更清晰
-    ctx.fillStyle = 'rgba(4, 6, 16, 0.24)';
+
+    const isPortrait = H >= W * 1.02;
+    if (isPortrait) {
+      // 手机竖屏：直接铺满，裁切最少（底片本身就是 9:16）
+      const scale = Math.max(W / vw, H / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      ctx.drawImage(bgVideo, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      // 横屏但静帧未就绪时的兜底：暗色氛围底 + 居中完整画面
+      const cover = Math.max(W / vw, H / vh);
+      ctx.globalAlpha = 0.42;
+      ctx.drawImage(bgVideo, (W - vw * cover) / 2, (H - vh * cover) / 2, vw * cover, vh * cover);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(3, 5, 12, 0.5)';
+      ctx.fillRect(0, 0, W, H);
+
+      const fit = Math.min(W / vw, H / vh) * 1.02;
+      const dw = vw * fit;
+      const dh = vh * fit;
+      const dx = (W - dw) / 2;
+      const dy = (H - dh) * 0.5;
+      ctx.drawImage(bgVideo, dx, dy, dw, dh);
+
+      // 两侧羽化，避免出现生硬的矩形边界
+      const feather = Math.max(60, dw * 0.12);
+      const left = ctx.createLinearGradient(dx - feather, 0, dx + feather, 0);
+      left.addColorStop(0, 'rgba(3, 5, 12, 0.92)');
+      left.addColorStop(1, 'rgba(3, 5, 12, 0)');
+      ctx.fillStyle = left;
+      ctx.fillRect(dx - feather, 0, feather * 2, H);
+      const right = ctx.createLinearGradient(dx + dw - feather, 0, dx + dw + feather, 0);
+      right.addColorStop(0, 'rgba(3, 5, 12, 0)');
+      right.addColorStop(1, 'rgba(3, 5, 12, 0.92)');
+      ctx.fillStyle = right;
+      ctx.fillRect(dx + dw - feather, 0, feather * 2, H);
+
+      // 上下压暗，给标题与倒计时留出可读区域
+      const topFade = ctx.createLinearGradient(0, 0, 0, H * 0.34);
+      topFade.addColorStop(0, 'rgba(3, 5, 12, 0.78)');
+      topFade.addColorStop(1, 'rgba(3, 5, 12, 0)');
+      ctx.fillStyle = topFade;
+      ctx.fillRect(0, 0, W, H * 0.34);
+      const bottomFade = ctx.createLinearGradient(0, H * 0.72, 0, H);
+      bottomFade.addColorStop(0, 'rgba(3, 5, 12, 0)');
+      bottomFade.addColorStop(1, 'rgba(3, 5, 12, 0.86)');
+      ctx.fillStyle = bottomFade;
+      ctx.fillRect(0, H * 0.72, W, H * 0.28);
+    }
+
+    // 压暗一层薄雾让粒子和文字更清晰（视频底片本身较亮）
+    ctx.fillStyle = 'rgba(4, 6, 16, 0.14)';
     ctx.fillRect(0, 0, W, H);
     return true;
-  }
-
-  function initStars() {
-    stars = [];
-    const count = Math.min(120, Math.floor((W * H) / 11000));
-    for (let i = 0; i < count; i++) {
-      stars.push({
-        x: Math.random() * W,
-        y: Math.random() * H * 0.78,
-        r: Math.random() * 1.4 + 0.3,
-        a: Math.random() * 0.7 + 0.2,
-        phase: Math.random() * Math.PI * 2,
-      });
-    }
   }
 
   // 合成音效（无需外链音频文件）
@@ -287,15 +617,15 @@
     }
   }
 
-  // 配色方案（随模板切换）
+  // 配色方案（随模板切换）：保持「暖金为主、少量冷色点缀」，避免变成彩色纸屑
   function getPalette() {
     if (state.template === 'love') {
-      return [335, 350, 15, 300, 320, 42];
+      return [340, 348, 8, 320, 300, 42];
     }
     if (state.template === 'photos') {
-      return [38, 46, 24, 340, 200, 52];
+      return [40, 46, 28, 340, 200];
     }
-    return [42, 28, 350, 195, 280, 55, 16];
+    return [42, 34, 24, 12, 48, 55];
   }
 
   class Rocket {
@@ -316,134 +646,334 @@
 
     update() {
       this.trail.push([this.x, this.y]);
-      if (this.trail.length > 7) this.trail.shift();
+      if (this.trail.length > 12) this.trail.shift();
 
       this.x += this.vx;
       this.y += this.vy;
       this.vx *= 0.992;
       this.vy *= 0.992;
 
+      // 升空尾迹撒火星：真实礼花弹上升时是"带颗粒的火焰尾巴"
+      if (sparks.length < QUALITY.maxSparks && Math.random() < 0.55) {
+        sparks.push(
+          new Spark(this.x, this.y, (Math.random() - 0.5) * 1.2, Math.random() * 1.1 + 0.4, 38 + Math.random() * 12, {
+            size: 0.8 + Math.random() * 0.7,
+            decay: 0.03 + Math.random() * 0.02,
+            gravity: 0.02,
+            drag: 0.97,
+            len: 4,
+            twinkle: true,
+          })
+        );
+      }
+
       const dist = Math.hypot(this.tx - this.x, this.ty - this.y);
-      if (dist < 18 || this.y <= this.ty) {
+      if (dist < 18 || this.y <= this.ty || (this.age = (this.age || 0) + 1) > 150) {
         this.alive = false;
         explode(this.tx, this.ty, this.hue, this.pattern);
       }
     }
 
     draw() {
-      if (this.trail.length < 2) return;
-      ctx.beginPath();
-      ctx.moveTo(this.trail[0][0], this.trail[0][1]);
-      ctx.lineTo(this.x, this.y);
-      ctx.strokeStyle = `hsla(${this.hue}, 100%, 75%, 0.9)`;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(this.x, this.y, 2.2, 0, Math.PI * 2);
-      ctx.fillStyle = '#fff9df';
-      ctx.fill();
+      // 尾焰：由弱到强的光点串，比单根直线更有速度感
+      const n = this.trail.length;
+      for (let i = 0; i < n; i++) {
+        const t = i / n;
+        const p = this.trail[i];
+        drawGlow(p[0], p[1], this.hue, (1.4 + t * 5.2) * QUALITY.glow * PARTICLE_SCALE, 0.05 + t * 0.22);
+      }
+      drawGlow(this.x, this.y, this.hue, 11 * QUALITY.glow * PARTICLE_SCALE, 0.9);
+      drawGlow(this.x, this.y, 50, 3.6 * PARTICLE_SCALE, 1);
     }
   }
 
   class Spark {
-    constructor(x, y, vx, vy, hue, size = 2.1, decay = 0.015, gravity = 0.09) {
+    constructor(x, y, vx, vy, hue, opts = {}) {
       this.x = x;
       this.y = y;
       this.vx = vx;
       this.vy = vy;
       this.hue = hue;
-      this.size = size;
-      this.alpha = 1;
-      this.decay = decay;
-      this.gravity = gravity;
-      this.trail = [];
+      this.size = (opts.size != null ? opts.size : 1.1 + Math.random() * 1.7) * PARTICLE_SCALE;
+      this.life = 1;
+      this.decay = opts.decay != null ? opts.decay : 0.009 + Math.random() * 0.01;
+      this.gravity = opts.gravity != null ? opts.gravity : 0.05;
+      this.drag = opts.drag != null ? opts.drag : 0.976;
+      this.twinkle = !!opts.twinkle;
+      this.seed = Math.random() * 1000;
+      this.len = Math.max(4, Math.min(16, opts.len != null ? opts.len : QUALITY.trail));
+      this.hxs = new Float32Array(this.len);
+      this.hys = new Float32Array(this.len);
+      this.hxs.fill(x);
+      this.hys.fill(y);
+      this.head = 0;
     }
 
     update() {
-      this.trail.push([this.x, this.y]);
-      if (this.trail.length > 5) this.trail.shift();
-      this.vx *= 0.972;
-      this.vy *= 0.972;
+      this.head = (this.head + 1) % this.len;
+      this.hxs[this.head] = this.x;
+      this.hys[this.head] = this.y;
+      this.vx *= this.drag;
+      this.vy *= this.drag;
       this.vy += this.gravity;
       this.x += this.vx;
       this.y += this.vy;
-      this.alpha -= this.decay;
+      this.life -= this.decay;
     }
 
-    draw() {
-      if (this.alpha <= 0) return;
-      const last = this.trail[0] || [this.x, this.y];
+    draw(now) {
+      if (this.life <= 0.012) return;
+      const a = Math.min(1, this.life);
+      const tw = this.twinkle ? 0.62 + 0.38 * Math.abs(Math.sin(now * 0.028 + this.seed)) : 1;
+      const len = this.len;
+      const hx = this.hxs;
+      const hy = this.hys;
+      const head = this.head;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // 尾迹只取最近一小段：整段轨迹都发亮会让爆炸变成"蒲公英伞骨"
+      const near = Math.max(2, Math.min(len - 1, Math.round(len * 0.45)));
+
+      // 远端细尾：只提供一点方向感，几乎不发光
+      let idx = (head + near) % len;
       ctx.beginPath();
-      ctx.moveTo(last[0], last[1]);
-      ctx.lineTo(this.x, this.y);
-      ctx.strokeStyle = `hsla(${this.hue}, 100%, 68%, ${this.alpha})`;
-      ctx.lineWidth = this.size;
+      ctx.moveTo(hx[idx], hy[idx]);
+      for (let i = near + 1; i < len; i++) {
+        idx = (head + i) % len;
+        ctx.lineTo(hx[idx], hy[idx]);
+      }
+      ctx.strokeStyle = `hsla(${this.hue}, 100%, 58%, ${0.13 * a * tw})`;
+      ctx.lineWidth = Math.max(0.8, this.size * 0.9);
       ctx.stroke();
+
+      // 近端亮芯：粗一些、亮一些，形成「头亮尾淡」的流星感
+      ctx.beginPath();
+      idx = (head + near) % len;
+      ctx.moveTo(hx[idx], hy[idx]);
+      for (let i = near - 1; i >= 1; i--) {
+        idx = (head + i) % len;
+        ctx.lineTo(hx[idx], hy[idx]);
+      }
+      ctx.lineTo(this.x, this.y);
+      ctx.strokeStyle = `hsla(${this.hue}, 100%, 76%, ${0.5 * a * tw})`;
+      ctx.lineWidth = Math.max(0.9, this.size * 1.45);
+      ctx.stroke();
+
+      // 初段白热核心 → 逐渐转为纯色，颜色过渡更像真实燃烧剂
+      const hot = Math.max(0, 1 - (1 - this.life) / 0.3);
+      if (hot > 0.02) drawGlow(this.x, this.y, 48, this.size * 2.2 * QUALITY.glow, hot * 0.55 * a);
+      drawGlow(this.x, this.y, this.hue, this.size * 2.6 * QUALITY.glow, 0.85 * a * tw);
     }
+  }
+
+  function pickPattern() {
+    const r = Math.random();
+    if (state.template === 'love') {
+      if (r < 0.4) return 'heart';
+      if (r < 0.58) return 'chrysanthemum';
+      if (r < 0.74) return 'ring';
+      if (r < 0.88) return 'willow';
+      return 'peony';
+    }
+    if (r < 0.3) return 'peony';
+    if (r < 0.48) return 'chrysanthemum';
+    if (r < 0.62) return 'ring';
+    if (r < 0.74) return 'willow';
+    if (r < 0.84) return 'crackle';
+    if (r < 0.93) return 'double';
+    return 'palm';
   }
 
   function launchFirework(tx, ty, pattern) {
     const palette = getPalette();
+    if (pattern === 'double') {
+      // 双色双响：两发错时升空、落点相邻，很像大型礼花弹
+      const hueA = palette[Math.floor(Math.random() * palette.length)];
+      fireworks.push(new Rocket(W * (0.18 + Math.random() * 0.64), H + 8, tx - 28, ty - 16, hueA, 'ring'));
+      fireworks.push(new Rocket(W * (0.18 + Math.random() * 0.64), H + 8, tx + 28, ty + 18, (hueA + 150) % 360, 'ring'));
+      return;
+    }
     const hue = palette[Math.floor(Math.random() * palette.length)];
-    const sx = W * (0.2 + Math.random() * 0.6);
-    const chosenPattern = pattern || (state.template === 'love' && Math.random() < 0.45 ? 'heart' : Math.random() < 0.25 ? 'ring' : 'normal');
-    fireworks.push(new Rocket(sx, H + 8, tx, ty, hue, chosenPattern));
+    const sx = W * (0.18 + Math.random() * 0.64);
+    fireworks.push(new Rocket(sx, H + 8, tx, ty, hue, pattern || pickPattern()));
   }
 
-  function explode(x, y, hue, pattern = 'normal') {
-    playBoom(0.16);
-    const count = pattern === 'heart' ? 78 : pattern === 'ring' ? 60 : 88;
-    for (let i = 0; i < count; i++) {
-      let vx = 0;
-      let vy = 0;
-      if (pattern === 'heart') {
-        const t = (Math.PI * 2 * i) / count;
-        const hx = 16 * Math.pow(Math.sin(t), 3);
-        const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
-        const scale = 0.26 + Math.random() * 0.08;
-        vx = hx * scale;
-        vy = hy * scale;
-      } else if (pattern === 'ring') {
-        const ang = (Math.PI * 2 * i) / count;
-        const spd = 4.2 + Math.random() * 0.8;
-        vx = Math.cos(ang) * spd;
-        vy = Math.sin(ang) * spd;
-      } else {
-        const ang = Math.random() * Math.PI * 2;
-        const spd = Math.pow(Math.random(), 0.55) * 6.8 + 0.8;
-        vx = Math.cos(ang) * spd;
-        vy = Math.sin(ang) * spd;
+  function explode(x, y, hue, pattern = 'peony') {
+    const cap = QUALITY.maxSparks;
+    addFlash(x, y, hue, pattern === 'palm' ? 1.3 : pattern === 'crackle' ? 0.8 : 1);
+    addPuffs(x, y, hue);
+    shake = Math.min(10, shake + (pattern === 'palm' ? 5.5 : 3.2));
+    playBoom(pattern === 'palm' ? 0.2 : 0.15);
+
+    const push = (vx, vy, opt) => {
+      if (sparks.length >= cap) return;
+      const o = opt || {};
+      const base = o.hue != null ? o.hue : hue;
+      const s = PARTICLE_SCALE;
+      sparks.push(new Spark(x, y, vx * s, vy * s, base + (Math.random() * 14 - 7), o));
+    };
+    const TAU = Math.PI * 2;
+
+    switch (pattern) {
+      case 'heart': {
+        const n = Math.round(96 * (cap > 1400 ? 1 : 0.8));
+        for (let i = 0; i < n; i++) {
+          const t = (TAU * i) / n;
+          const hx = 16 * Math.pow(Math.sin(t), 3);
+          const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+          const sc = 0.3 + Math.random() * 0.06;
+          push(hx * sc, hy * sc, {
+            hue: 340 + Math.random() * 16,
+            size: 1.4 + Math.random() * 1.3,
+            decay: 0.0068,
+            gravity: 0.038,
+            drag: 0.986,
+            len: 7,
+          });
+        }
+        break;
       }
-      const jitterHue = hue + (Math.random() * 26 - 13);
-      sparks.push(
-        new Spark(
-          x,
-          y,
-          vx,
-          vy,
-          jitterHue,
-          Math.random() * 1.8 + 1.1,
-          0.01 + Math.random() * 0.014,
-          pattern === 'heart' ? 0.04 : 0.085
-        )
-      );
+      case 'ring': {
+        const n = Math.round(84 * (cap > 1400 ? 1 : 0.85));
+        const tilt = 0.5 + Math.random() * 0.22;
+        for (let i = 0; i < n; i++) {
+          const ang = (TAU * i) / n;
+          const spd = 5 + Math.random() * 0.6;
+          push(Math.cos(ang) * spd, Math.sin(ang) * spd * tilt, {
+            size: 1.3 + Math.random(),
+            decay: 0.009,
+            gravity: 0.05,
+            drag: 0.977,
+            len: 6,
+          });
+        }
+        break;
+      }
+      case 'chrysanthemum': {
+        const n = Math.round(110 * (cap > 1400 ? 1 : 0.85));
+        for (let i = 0; i < n; i++) {
+          const ang = (TAU * i) / n + (Math.random() - 0.5) * 0.05;
+          const spd = 4.4 + Math.random() * 1.9;
+          push(Math.cos(ang) * spd, Math.sin(ang) * spd, {
+            size: 1.2 + Math.random() * 1.2,
+            decay: 0.0058,
+            gravity: 0.052,
+            drag: 0.984,
+            len: 9,
+          });
+        }
+        break;
+      }
+      case 'willow': {
+        const n = Math.round(78 * (cap > 1400 ? 1 : 0.8));
+        for (let i = 0; i < n; i++) {
+          const ang = Math.random() * TAU;
+          const spd = 2.8 + Math.pow(Math.random(), 0.6) * 2.4;
+          push(Math.cos(ang) * spd, Math.sin(ang) * spd, {
+            size: 1 + Math.random() * 0.9,
+            decay: 0.0042,
+            gravity: 0.075,
+            drag: 0.972,
+            len: 11,
+            twinkle: true,
+          });
+        }
+        break;
+      }
+      case 'crackle': {
+        const n = Math.round(120 * (cap > 1400 ? 1 : 0.75));
+        for (let i = 0; i < n; i++) {
+          const ang = Math.random() * TAU;
+          const spd = Math.pow(Math.random(), 0.5) * 6.4;
+          push(Math.cos(ang) * spd, Math.sin(ang) * spd, {
+            size: 0.9 + Math.random() * 0.8,
+            decay: 0.02 + Math.random() * 0.02,
+            gravity: 0.06,
+            drag: 0.97,
+            len: 4,
+            twinkle: true,
+          });
+        }
+        break;
+      }
+      case 'palm': {
+        const branches = 14;
+        for (let b = 0; b < branches; b++) {
+          const ang = (TAU * b) / branches + (Math.random() - 0.5) * 0.12;
+          for (let k = 0; k < 4; k++) {
+            const spd = 2.4 + k * 1.1 + Math.random() * 0.3;
+            push(Math.cos(ang) * spd, Math.sin(ang) * spd - 0.6, {
+              hue: 38 + Math.random() * 14,
+              size: 1.8 + Math.random() * 1.2,
+              decay: 0.0065,
+              gravity: 0.06,
+              drag: 0.982,
+              len: 10,
+            });
+          }
+        }
+        break;
+      }
+      default: {
+        // 牡丹：外层大球 + 内层高温金核，层次更足
+        const n = Math.round(120 * (cap > 1400 ? 1 : 0.8));
+        for (let i = 0; i < n; i++) {
+          const ang = Math.random() * TAU;
+          const spd = Math.pow(Math.random(), 0.5) * 6.6 + 0.7;
+          push(Math.cos(ang) * spd, Math.sin(ang) * spd, {
+            size: 1.1 + Math.random() * 1.6,
+            decay: 0.0075 + Math.random() * 0.008,
+            gravity: 0.055,
+            drag: 0.978,
+            len: 7,
+          });
+        }
+        for (let i = 0; i < 34; i++) {
+          const ang = Math.random() * TAU;
+          const spd = Math.pow(Math.random(), 0.7) * 2.6 + 0.3;
+          push(Math.cos(ang) * spd, Math.sin(ang) * spd, {
+            hue: 44,
+            size: 1.4 + Math.random() * 1.2,
+            decay: 0.012,
+            gravity: 0.04,
+            drag: 0.97,
+            len: 6,
+          });
+        }
+      }
     }
 
-    // 限制粒子总量保证手机流畅
-    if (sparks.length > 1800) {
-      sparks.splice(0, sparks.length - 1800);
+    // 通用核心余烬：慢速高温小团，让爆心"站得住"，不像空心伞骨
+    const cores = Math.round(26 * (cap > 1400 ? 1 : 0.8));
+    for (let i = 0; i < cores; i++) {
+      const ang = Math.random() * TAU;
+      const spd = Math.pow(Math.random(), 1.7) * 2.3;
+      push(Math.cos(ang) * spd, Math.sin(ang) * spd, {
+        hue: 42 + Math.random() * 10,
+        size: 2.1 + Math.random() * 1.5,
+        decay: 0.015 + Math.random() * 0.012,
+        gravity: 0.05,
+        drag: 0.974,
+        len: 5,
+        twinkle: true,
+      });
     }
   }
 
   function launchFinale() {
-    for (let i = 0; i < 6; i++) {
+    const shots = 9;
+    for (let i = 0; i < shots; i++) {
       setTimeout(() => {
-        const tx = W * (0.14 + (i / 5) * 0.72) + (Math.random() * 40 - 20);
-        const ty = H * (0.18 + Math.random() * 0.28);
-        launchFirework(tx, ty, i % 2 === 0 ? 'normal' : state.template === 'love' ? 'heart' : 'ring');
-      }, i * 160);
+        const tx = W * (0.1 + (i / (shots - 1)) * 0.8) + (Math.random() * 46 - 23);
+        const ty = H * (0.14 + Math.random() * 0.32);
+        const p = i % 3 === 0 ? 'palm' : i % 3 === 1 ? (state.template === 'love' ? 'heart' : 'chrysanthemum') : 'peony';
+        launchFirework(tx, ty, p);
+      }, i * 150);
     }
+    setTimeout(() => {
+      launchFirework(W * 0.5, H * 0.24, state.template === 'love' ? 'heart' : 'double');
+    }, 980);
   }
 
   // 文字 / 爱心粒子聚合（放大字号与粒子亮度，确保手机竖屏和桌面端都震撼）
@@ -466,13 +996,14 @@
 
     const img = octx.getImageData(0, 0, ow, oh).data;
     const pts = [];
-    const step = W < 600 ? 5 : 6;
+    const step = W < 600 ? 4 : 5;
+    const centerY = W > H ? H * 0.36 : H * 0.44;
     for (let y = 0; y < oh; y += step) {
       for (let x = 0; x < ow; x += step) {
         if (img[(y * ow + x) * 4 + 3] > 120) {
           pts.push({
             tx: W / 2 - ow / 2 + x,
-            ty: H * 0.45 - oh / 2 + y,
+            ty: centerY - oh / 2 + y,
           });
         }
       }
@@ -508,20 +1039,67 @@
     }
 
     const palette = getPalette();
+    // 主字用「暖金 → 玫金」横向渐变取色：整块字牌有色温变化，但仍是一体暖调
+    const coolHue = state.template === 'love' ? 330 : state.template === 'photos' ? 46 : 45;
+    const warmHue = state.template === 'love' ? 358 : state.template === 'photos' ? 8 : 14;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.tx < minX) minX = p.tx;
+      if (p.tx > maxX) maxX = p.tx;
+      if (p.ty < minY) minY = p.ty;
+      if (p.ty > maxY) maxY = p.ty;
+    }
+    const span = Math.max(1, maxX - minX);
+
     morphParticles = pts.map((p) => {
       const startAngle = Math.random() * Math.PI * 2;
-      const startRadius = Math.max(W, H) * (0.25 + Math.random() * 0.35);
+      const startRadius = Math.max(W, H) * (0.22 + Math.random() * 0.3);
+      const t = (p.tx - minX) / span;
+      const useGradient = Math.random() < 0.78;
+      const hue = useGradient
+        ? coolHue + (warmHue - coolHue) * t + (Math.random() * 10 - 5)
+        : palette[Math.floor(Math.random() * palette.length)];
       return {
         x: W / 2 + Math.cos(startAngle) * startRadius,
-        y: H * 0.44 + Math.sin(startAngle) * startRadius,
+        y: (minY + maxY) / 2 + Math.sin(startAngle) * startRadius,
         tx: p.tx,
         ty: p.ty,
-        hue: palette[Math.floor(Math.random() * palette.length)],
-        size: Math.random() * 1.8 + 2.0,
+        hue,
+        size: 1.9 + Math.random() * 1.7,
+        k: 0.1 + Math.random() * 0.05,
+        ph: Math.random() * Math.PI * 2,
+        sw: 0.5 + Math.random() * 1.4,
       };
     });
     morphActiveUntil = Date.now() + durationMs;
+    // 字牌背后压一层暗色柔光，保证"2027"在亮城市上依然读得清
+    morphScrim = {
+      x: (minX + maxX) / 2,
+      y: (minY + maxY) / 2,
+      rx: (maxX - minX) * 0.62,
+      ry: (maxY - minY) * 0.78,
+      start: Date.now(),
+      until: morphActiveUntil,
+    };
     playBoom(0.12);
+    // 起燃：沿字身撒一圈火屑，文字像被“点亮”而不是硬贴上去
+    for (let i = 0; i < pts.length; i += 7) {
+      const p = pts[i];
+      if (sparks.length >= QUALITY.maxSparks) break;
+      sparks.push(
+        new Spark(p.tx, p.ty, (Math.random() - 0.5) * 1.7, -0.2 + Math.random() * 1.4, warmHue + (Math.random() * 16 - 8), {
+          size: 0.9 + Math.random() * 0.9,
+          decay: 0.016,
+          gravity: 0.03,
+          drag: 0.96,
+          len: 5,
+          twinkle: true,
+        })
+      );
+    }
   }
 
   // 照片墙卡片（直接绘制进 Canvas，确保录屏能完整导出照片与文案）
@@ -616,11 +1194,12 @@
 
     photoLayer.innerHTML = '';
     state.floatingCards = [];
+    buildBackdrop();
     tryLoadTemplateVideo(tpl);
     if (tpl === 'countdown') {
       heroBadge.textContent = '2027 跨年烟火大会';
       heroSubtitle.textContent = state.subText || '点击屏幕放烟花 · 开启手势可隔空控火';
-      triggerMorph(state.mainText || '2027', 4200);
+      triggerMorph(state.mainText || '2027', 1e9);
     } else if (tpl === 'photos') {
       heroBadge.textContent = '跨年回忆照片墙';
       heroSubtitle.textContent = state.photos.length
@@ -631,7 +1210,7 @@
     } else if (tpl === 'love') {
       heroBadge.textContent = state.targetName ? `献给 ${state.targetName} 的 2027` : '2027 爱心表白烟火';
       heroSubtitle.textContent = state.subText || '愿新的一年，所念皆所愿';
-      triggerMorph('', 5200);
+      triggerMorph('', 1e9);
     }
   }
 
@@ -677,26 +1256,72 @@
   }
 
   // 主渲染循环
+  // 字牌暗底：椭圆的暗色柔光，只压"2027"身后那一小块，字亮背景不抢
+  function drawMorphScrim(now) {
+    if (!morphScrim) return;
+    const el = now - morphScrim.start;
+    const remain = morphScrim.until - now;
+    if (remain < -700) {
+      morphScrim = null;
+      return;
+    }
+    const fadeIn = Math.min(1, el / 650);
+    const fadeOut = remain < 0 ? Math.max(0, 1 + remain / 700) : 1;
+    const a = 0.52 * fadeIn * fadeOut;
+    if (a <= 0.004) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.translate(morphScrim.x, morphScrim.y);
+    ctx.scale(1, morphScrim.ry / Math.max(1, morphScrim.rx));
+    const r = morphScrim.rx;
+    const grd = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    grd.addColorStop(0, `rgba(6, 10, 22, ${a})`);
+    grd.addColorStop(0.62, `rgba(6, 10, 22, ${a * 0.72})`);
+    grd.addColorStop(1, 'rgba(6, 10, 22, 0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 氛围烟花落点：避开主字所在的中央区域，字是主角，烟花给两侧和远处补光
+  function ambientSpot() {
+    const r = Math.random();
+    if (r < 0.34) return [W * (0.06 + Math.random() * 0.16), H * (0.12 + Math.random() * 0.3)];
+    if (r < 0.68) return [W * (0.78 + Math.random() * 0.16), H * (0.12 + Math.random() * 0.3)];
+    if (r < 0.84) return [W * (0.3 + Math.random() * 0.4), H * (0.05 + Math.random() * 0.07)];
+    return [W * (0.2 + Math.random() * 0.6), H * (0.08 + Math.random() * 0.06)];
+  }
+
   function tick(now) {
     requestAnimationFrame(tick);
 
     // 若已加载 Flow/实拍背景视频，则直接绘入 Canvas（录屏也能完整带出视频底片）
     const drewVideo = drawBgVideoCover();
-    if (!drewVideo) {
-      // 渐变夜空尾迹
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = 'rgba(4, 6, 16, 0.22)';
-      ctx.fillRect(0, 0, W, H);
 
-      // 闪烁星空
-      for (const s of stars) {
-        const a = s.a * (0.65 + 0.35 * Math.sin(now * 0.002 + s.phase));
-        ctx.fillStyle = `rgba(255, 248, 225, ${a})`;
-        ctx.fillRect(s.x, s.y, s.r, s.r);
-      }
-
-      drawSkyline();
+    ctx.save();
+    // 爆炸镜头震动（幅度极小，只做“体感”不加噪）
+    if (shake > 0.25) {
+      ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
     }
+
+    if (!drewVideo) {
+      // 离屏天空一次性合成，每帧整屏贴回：画面干净、无残影，还能保留上一帧的光迹层
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      if (bgCanvas) ctx.drawImage(bgCanvas, 0, 0, W, H);
+      drawTwinkles(now);
+    }
+
+    // 字牌暗底（在粒子之下、背景之上）
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    drawMorphScrim(now);
+
+    // 烟尘铺在粒子下层（source-over），给爆点一点空气感又不糊住高光
+    ctx.globalCompositeOperation = 'source-over';
+    drawPuffs();
 
     // 烟花高光混合
     ctx.globalCompositeOperation = 'lighter';
@@ -707,39 +1332,43 @@
       if (!fireworks[i].alive) fireworks.splice(i, 1);
     }
 
+    drawFlashes();
+
     for (let i = sparks.length - 1; i >= 0; i--) {
-      sparks[i].update();
-      sparks[i].draw();
-      if (sparks[i].alpha <= 0.02) sparks.splice(i, 1);
+      const s = sparks[i];
+      s.update();
+      s.draw(now);
+      if (s.life <= 0.01 || s.y > H + 60) sparks.splice(i, 1);
     }
 
-    // 凝聚粒子
+    // 凝聚粒子（带呼吸闪烁与轻微漂浮，避免“死板圆点阵”）
     if (morphParticles.length) {
       const fadeOut = Date.now() > morphActiveUntil;
       for (let i = morphParticles.length - 1; i >= 0; i--) {
         const p = morphParticles[i];
-        p.x += (p.tx - p.x) * 0.095;
-        p.y += (p.ty - p.y) * 0.095;
+        p.x += (p.tx - p.x) * p.k;
+        p.y += (p.ty - p.y) * p.k;
         if (fadeOut) {
-          p.ty += 1.6;
-          p.size *= 0.975;
+          p.ty += 1.7;
+          p.size *= 0.972;
         }
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fillStyle = `hsla(${p.hue}, 100%, 76%, ${fadeOut ? 0.55 : 0.95})`;
-        ctx.fill();
-        if (fadeOut && p.size < 0.25) {
-          morphParticles.splice(i, 1);
-        }
+        const sx = Math.sin(now * 0.0026 + p.ph) * p.sw;
+        const sy = Math.cos(now * 0.0022 + p.ph) * p.sw * 0.7;
+        const flick = 0.78 + 0.22 * Math.sin(now * 0.004 + p.ph * 2.3);
+        drawGlow(p.x + sx, p.y + sy, p.hue, p.size * 3.4, (fadeOut ? 0.5 : 1) * flick);
+        drawGlow(p.x + sx, p.y + sy, 46, p.size * 1.15, (fadeOut ? 0.3 : 0.6) * flick);
+        if (fadeOut && p.size < 0.3) morphParticles.splice(i, 1);
       }
     }
 
-    // 自动氛围烟花
-    if (Math.random() < (state.template === 'love' ? 0.025 : 0.036)) {
-      launchFirework(
-        W * (0.12 + Math.random() * 0.76),
-        H * (0.16 + Math.random() * 0.34)
-      );
+    ctx.restore();
+    if (shake > 0.25) shake *= 0.88;
+    else shake = 0;
+
+    // 自动氛围烟花（落点避开主字，保证字永远读得清）
+    if (Math.random() < (state.template === 'love' ? 0.035 : 0.05)) {
+      const spot = ambientSpot();
+      launchFirework(spot[0], spot[1]);
     }
 
     // 照片墙定时浮现
@@ -751,36 +1380,35 @@
     drawFloatingCards();
     drawHandCursor();
     drawCanvasWatermark();
+
+    // 照片墙模式没有主字，画面空了就补一轮齐射
+    if (state.template === 'photos' && !morphParticles.length && now - lastShowcase > 7000) {
+      lastShowcase = now;
+      launchFinale();
+    }
   }
 
   // 在主画布上绘制手势实时光环（伸手即可看到跟随光点）
   function drawHandCursor() {
     if (!handCursor || Date.now() - handCursor.updatedAt > 600) return;
     const { x, y, gesture } = handCursor;
-    ctx.save();
+    const hue = gesture === 'fist' ? 342 : gesture === 'palm' ? 44 : 196;
+    const r = gesture === 'palm' ? 42 : gesture === 'fist' ? 30 : 22;
+    const t = Date.now() * 0.0009;
     ctx.globalCompositeOperation = 'lighter';
-    const r = gesture === 'palm' ? 42 : gesture === 'fist' ? 28 : 20;
-    const color =
-      gesture === 'fist'
-        ? 'rgba(255, 110, 150, 0.85)'
-        : gesture === 'palm'
-        ? 'rgba(255, 220, 120, 0.9)'
-        : 'rgba(130, 220, 255, 0.9)';
-    const grad = ctx.createRadialGradient(x, y, 2, x, y, r);
-    grad.addColorStop(0, 'rgba(255, 255, 240, 0.95)');
-    grad.addColorStop(0.4, color);
-    grad.addColorStop(1, 'rgba(255, 200, 100, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, r * 0.72 + Math.sin(Date.now() * 0.015) * 4, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    drawGlow(x, y, hue, r * 1.35, 0.45);
+    drawGlow(x, y, 50, r * 0.32, 0.9);
+    ctx.strokeStyle = `hsla(${hue}, 100%, 78%, 1)`;
+    for (let i = 0; i < 2; i++) {
+      const p = (t + i * 0.5) % 1;
+      ctx.globalAlpha = (1 - p) * 0.55;
+      ctx.lineWidth = 2 - p;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.55 + p * r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   // 一键录制画布视频（WebM）
@@ -1513,10 +2141,28 @@
   }
   renderPhotoPreview();
   resize();
+  // 调试钩子：便于自动化验收渲染状态（不影响正常使用）
+  window.__fwStats = () => ({
+    morph: morphParticles.length,
+    sparks: sparks.length,
+    rockets: fireworks.length,
+    flashes: flashes.length,
+    puffs: puffs.length,
+    scale: PARTICLE_SCALE,
+  });
   updateCountdown();
   setInterval(updateCountdown, 1000);
   tryLoadTemplateVideo(state.template);
   requestAnimationFrame(tick);
-  triggerMorph('2027', 3800);
-  launchFinale();
+
+  // 开场编排：落到"两侧点亮 + 主字常驻"，主字不跟齐射抢同一块天空
+  function sideBurst() {
+    const left = Math.random() < 0.5;
+    launchFirework(W * (left ? 0.13 + Math.random() * 0.07 : 0.8 + Math.random() * 0.07), H * (0.16 + Math.random() * 0.12));
+  }
+  window.__fwSideBurst = sideBurst;
+  setTimeout(() => triggerMorph('2027', 1e9), 240);
+  setTimeout(sideBurst, 60);
+  setTimeout(sideBurst, 620);
+  setTimeout(sideBurst, 1280);
 })();
