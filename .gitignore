@@ -10,3 +10,9 @@ Thumbs.db
 _review/
 .edgeone/
 *.zip
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*
+  

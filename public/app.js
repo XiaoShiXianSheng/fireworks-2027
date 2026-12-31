@@ -479,22 +479,40 @@
     buildBackdrop();
   }
 
-  function tryLoadTemplateVideo(tpl) {
-    if (state.customBgUrl) {
-      activateBgVideo(state.customBgUrl);
-      return;
+  // 底片延后加载：首屏先出静帧天空与粒子字，视频等首帧稳定后再拉，避免抢带宽拖慢首屏
+  let videoLoadTimer = null;
+  function tryLoadTemplateVideo(tpl, delayMs) {
+    if (videoLoadTimer) {
+      clearTimeout(videoLoadTimer);
+      videoLoadTimer = null;
     }
-    const candidate = `./videos/${tpl}.mp4`;
-    bgVideo.onerror = () => {
-      state.bgVideoActive = false;
+    const run = () => {
+      if (state.customBgUrl) {
+        activateBgVideo(state.customBgUrl);
+        return;
+      }
+      const candidate = `./videos/${tpl}.mp4`;
+      bgVideo.onerror = () => {
+        state.bgVideoActive = false;
+        bgVideo.classList.add('hidden');
+      };
+      bgVideo.onloadeddata = () => {
+        state.bgVideoActive = true;
+        bgVideo.classList.remove('hidden');
+        bgVideo.play().catch(() => {});
+      };
+      bgVideo.src = candidate;
+    };
+    const wait = delayMs != null ? delayMs : 1100;
+    if (wait > 0) {
       bgVideo.classList.add('hidden');
-    };
-    bgVideo.onloadeddata = () => {
-      state.bgVideoActive = true;
-      bgVideo.classList.remove('hidden');
-      bgVideo.play().catch(() => {});
-    };
-    bgVideo.src = candidate;
+      videoLoadTimer = setTimeout(() => {
+        videoLoadTimer = null;
+        run();
+      }, wait);
+    } else {
+      run();
+    }
   }
 
   function activateBgVideo(url) {
@@ -1195,7 +1213,7 @@
     photoLayer.innerHTML = '';
     state.floatingCards = [];
     buildBackdrop();
-    tryLoadTemplateVideo(tpl);
+    tryLoadTemplateVideo(tpl, 260);
     if (tpl === 'countdown') {
       heroBadge.textContent = '2027 跨年烟火大会';
       heroSubtitle.textContent = state.subText || '点击屏幕放烟花 · 开启手势可隔空控火';
@@ -2130,7 +2148,7 @@
       btnClearBgVideo.classList.add('hidden');
       inputBgVideo.value = '';
       if (bgVideoFileName) bgVideoFileName.textContent = '当前使用默认模板烟火底片';
-      tryLoadTemplateVideo(state.template);
+      tryLoadTemplateVideo(state.template, 200);
       showToast('已恢复默认烟火背景');
     });
   }
@@ -2154,7 +2172,7 @@
   });
   updateCountdown();
   setInterval(updateCountdown, 1000);
-  tryLoadTemplateVideo(state.template);
+  tryLoadTemplateVideo(state.template, 1200);
   requestAnimationFrame(tick);
 
   // 开场编排：落到"两侧点亮 + 主字常驻"，主字不跟齐射抢同一块天空
