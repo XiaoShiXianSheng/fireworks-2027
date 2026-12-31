@@ -1035,12 +1035,14 @@
       gestureLabel.textContent = '🖐 张掌 · 绽放烟花';
       launchFirework(palmX, palmY);
       launchFirework(W * (0.2 + Math.random() * 0.6), H * (0.16 + Math.random() * 0.28));
-    } else if (gesture === 'fist' && (switched || now - lastGestureAction > 1800)) {
+    } else if (gesture === 'fist' && switched && now - lastGestureAction > 600) {
       lastGestureAction = now;
       lastGestureName = gesture;
-      gestureLabel.textContent = '✊ 握拳 · 凝聚主字';
+      gestureLabel.textContent = '✊ 握拳 · 凝聚主字（松手可重触）';
       triggerMorph(state.template === 'love' ? '' : state.mainText || '2027', 4800);
       showToast('✊ 握拳识别成功 · 粒子聚字中', 1400);
+    } else if (gesture === 'fist') {
+      gestureLabel.textContent = '✊ 已锁定主字（张手后可再次触发）';
     } else if (gesture === 'point' && now - lastGestureAction > 240) {
       lastGestureAction = now;
       lastGestureName = gesture;
