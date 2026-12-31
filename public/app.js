@@ -7,6 +7,9 @@
 (() => {
   const canvas = document.getElementById('scene');
   const ctx = canvas.getContext('2d');
+  const bgVideo = document.getElementById('bgVideo');
+  const inputBgVideo = document.getElementById('inputBgVideo');
+  const btnClearBgVideo = document.getElementById('btnClearBgVideo');
   const photoLayer = document.getElementById('photoLayer');
   const watermarkEl = document.getElementById('watermark');
   const heroHud = document.getElementById('heroHud');
@@ -54,6 +57,9 @@
     payConfig: { mode: 'demo', price: '9.9', planName: '2027 跨年无水印定制包' },
     lastLaunchTime: 0,
     pendingIdempotencyKey: '',
+    bgVideoActive: false,
+    customBgUrl: '',
+    skyline: [],
   };
 
   let W = 0;
@@ -94,6 +100,124 @@
     canvas.height = Math.floor(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     initStars();
+    initSkyline();
+  }
+
+  function initSkyline() {
+    const bars = [];
+    let x = 0;
+    const baseH = H * 0.84;
+    while (x < W + 40) {
+      const bw = 24 + Math.random() * 44;
+      const bh = 28 + Math.random() * (H * 0.14);
+      const isTower = Math.random() < 0.14;
+      bars.push({
+        x,
+        w: bw,
+        h: isTower ? bh + H * 0.08 : bh,
+        baseH,
+        spire: isTower,
+        winSeed: Math.random() * 100,
+      });
+      x += bw - 2;
+    }
+    state.skyline = bars;
+  }
+
+  function drawSkyline() {
+    if (state.bgVideoActive) return;
+    const horizonY = H * 0.84;
+    // 远景城市暖光氛围
+    const glow = ctx.createLinearGradient(0, horizonY - 120, 0, horizonY);
+    glow.addColorStop(0, 'rgba(255, 160, 70, 0)');
+    glow.addColorStop(1, state.template === 'love' ? 'rgba(255, 94, 138, 0.18)' : 'rgba(255, 180, 90, 0.16)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, horizonY - 120, W, 120);
+
+    // 建筑剪影
+    ctx.fillStyle = 'rgba(5, 7, 16, 0.96)';
+    for (const b of state.skyline) {
+      const top = horizonY - b.h;
+      ctx.fillRect(b.x, top, b.w, b.h + 2);
+      if (b.spire) {
+        ctx.fillRect(b.x + b.w * 0.45, top - 28, Math.max(2, b.w * 0.1), 28);
+      }
+      // 微弱灯火
+      ctx.fillStyle = 'rgba(255, 224, 150, 0.24)';
+      for (let wy = top + 10; wy < horizonY - 8; wy += 12) {
+        for (let wx = b.x + 6; wx < b.x + b.w - 6; wx += 10) {
+          if (Math.sin(wx * 12.7 + wy * 7.3 + b.winSeed) > 0.62) {
+            ctx.fillRect(wx, wy, 2.5, 3.5);
+          }
+        }
+      }
+      ctx.fillStyle = 'rgba(5, 7, 16, 0.96)';
+    }
+
+    // 湖面暗影与倒影波光
+    const waterGrad = ctx.createLinearGradient(0, horizonY, 0, H);
+    waterGrad.addColorStop(0, '#070a18');
+    waterGrad.addColorStop(1, '#020308');
+    ctx.fillStyle = waterGrad;
+    ctx.fillRect(0, horizonY, W, H - horizonY);
+
+    ctx.fillStyle = 'rgba(255, 210, 120, 0.08)';
+    for (let i = 0; i < 14; i++) {
+      const ry = horizonY + 8 + i * ((H - horizonY) / 14);
+      const rw = W * (0.28 - i * 0.014);
+      ctx.fillRect(W / 2 - rw / 2 + Math.sin(Date.now() * 0.001 + i) * 18, ry, Math.max(40, rw), 1.5);
+    }
+  }
+
+  function tryLoadTemplateVideo(tpl) {
+    if (state.customBgUrl) {
+      activateBgVideo(state.customBgUrl);
+      return;
+    }
+    const candidate = `./videos/${tpl}.mp4`;
+    bgVideo.onerror = () => {
+      state.bgVideoActive = false;
+      bgVideo.classList.add('hidden');
+    };
+    bgVideo.onloadeddata = () => {
+      state.bgVideoActive = true;
+      bgVideo.classList.remove('hidden');
+      bgVideo.play().catch(() => {});
+    };
+    bgVideo.src = candidate;
+  }
+
+  function activateBgVideo(url) {
+    bgVideo.onerror = () => {
+      state.bgVideoActive = false;
+      bgVideo.classList.add('hidden');
+    };
+    bgVideo.onloadeddata = () => {
+      state.bgVideoActive = true;
+      bgVideo.classList.remove('hidden');
+      bgVideo.play().catch(() => {});
+    };
+    bgVideo.src = url;
+  }
+
+  function drawBgVideoCover() {
+    if (!state.bgVideoActive || bgVideo.readyState < 2) return false;
+    const vw = bgVideo.videoWidth;
+    const vh = bgVideo.videoHeight;
+    if (!vw || !vh) return false;
+    const scale = Math.max(W / vw, H / vh);
+    const dw = vw * scale;
+    const dh = vh * scale;
+    const dx = (W - dw) / 2;
+    const dy = (H - dh) / 2;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 0.88;
+    ctx.drawImage(bgVideo, dx, dy, dw, dh);
+    ctx.globalAlpha = 1;
+    // 压暗一层薄雾让粒子和文字更清晰
+    ctx.fillStyle = 'rgba(4, 6, 16, 0.24)';
+    ctx.fillRect(0, 0, W, H);
+    return true;
   }
 
   function initStars() {
@@ -479,6 +603,7 @@
 
     photoLayer.innerHTML = '';
     state.floatingCards = [];
+    tryLoadTemplateVideo(tpl);
     if (tpl === 'countdown') {
       heroBadge.textContent = '2027 跨年烟火大会';
       heroSubtitle.textContent = state.subText || '点击屏幕放烟花 · 开启手势可隔空控火';
@@ -542,16 +667,22 @@
   function tick(now) {
     requestAnimationFrame(tick);
 
-    // 渐变夜空尾迹
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = 'rgba(4, 6, 16, 0.22)';
-    ctx.fillRect(0, 0, W, H);
+    // 若已加载 Flow/实拍背景视频，则直接绘入 Canvas（录屏也能完整带出视频底片）
+    const drewVideo = drawBgVideoCover();
+    if (!drewVideo) {
+      // 渐变夜空尾迹
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = 'rgba(4, 6, 16, 0.22)';
+      ctx.fillRect(0, 0, W, H);
 
-    // 闪烁星空
-    for (const s of stars) {
-      const a = s.a * (0.65 + 0.35 * Math.sin(now * 0.002 + s.phase));
-      ctx.fillStyle = `rgba(255, 248, 225, ${a})`;
-      ctx.fillRect(s.x, s.y, s.r, s.r);
+      // 闪烁星空
+      for (const s of stars) {
+        const a = s.a * (0.65 + 0.35 * Math.sin(now * 0.002 + s.phase));
+        ctx.fillStyle = `rgba(255, 248, 225, ${a})`;
+        ctx.fillRect(s.x, s.y, s.r, s.r);
+      }
+
+      drawSkyline();
     }
 
     // 烟花高光混合
@@ -1005,10 +1136,38 @@
     }
   });
 
+  if (inputBgVideo) {
+    inputBgVideo.addEventListener('change', () => {
+      const file = inputBgVideo.files && inputBgVideo.files[0];
+      if (!file) return;
+      if (state.customBgUrl) URL.revokeObjectURL(state.customBgUrl);
+      state.customBgUrl = URL.createObjectURL(file);
+      activateBgVideo(state.customBgUrl);
+      btnClearBgVideo.classList.remove('hidden');
+      showToast('已载入自定义烟火视频底片，录屏将一并导出！');
+    });
+  }
+
+  if (btnClearBgVideo) {
+    btnClearBgVideo.addEventListener('click', () => {
+      if (state.customBgUrl) URL.revokeObjectURL(state.customBgUrl);
+      state.customBgUrl = '';
+      state.bgVideoActive = false;
+      bgVideo.removeAttribute('src');
+      bgVideo.load();
+      bgVideo.classList.add('hidden');
+      btnClearBgVideo.classList.add('hidden');
+      inputBgVideo.value = '';
+      tryLoadTemplateVideo(state.template);
+      showToast('已恢复默认烟火背景');
+    });
+  }
+
   // 启动
   resize();
   updateCountdown();
   setInterval(updateCountdown, 1000);
+  tryLoadTemplateVideo(state.template);
   requestAnimationFrame(tick);
   triggerMorph('2027', 3800);
   launchFinale();

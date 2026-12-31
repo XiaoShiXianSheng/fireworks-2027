@@ -7,6 +7,10 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+  <!-- 电影级视频背景底层（支持 Flow / 实拍 MP4 底片无缝嵌入） -->
+  <video id="bgVideo" class="bg-video hidden" autoplay loop muted playsinline></video>
+  <div id="bgVignette" class="bg-vignette"></div>
+
   <!-- 主烟火画布 -->
   <canvas id="scene"></canvas>
 
@@ -88,6 +92,12 @@
         <span>上传回忆照片（最多 6 张，本地预览不上传服务器）</span>
         <input id="inputPhotos" type="file" accept="image/*" multiple />
         <div id="photoPreview" class="photo-preview"></div>
+      </div>
+
+      <div class="field">
+        <span>背景烟火底片（可选：导入 Flow / 实拍 MP4，自动与烟花叠加）</span>
+        <input id="inputBgVideo" type="file" accept="video/mp4,video/webm,video/*" />
+        <button id="btnClearBgVideo" class="btn-sec hidden" type="button">清除自定义背景视频</button>
       </div>
 
       <div class="field row-actions">
