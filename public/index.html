@@ -58,7 +58,7 @@
     <button id="btnGesture" class="btn-icon" type="button" title="开启摄像头手势控制">✋ 手势</button>
     <button id="btnSound" class="btn-icon" type="button" title="开启/关闭音效">🔊 音效</button>
     <button id="btnPanel" class="btn-icon" type="button" title="定制文案与照片">⚙️ 定制</button>
-    <button id="btnQuickRec" class="btn-icon" type="button" title="直接录制导出视频">⏺ 录视频</button>
+    <button id="btnQuickRec" class="btn-icon" type="button" title="直接录制导出视频">⏺ 录视频导出</button>
     <button id="btnClean" class="btn-icon" type="button" title="隐藏UI纯净录屏">🎬 纯净</button>
     <button id="btnUnlock" class="btn-primary" type="button">✨ 解锁无水印</button>
   </div>
@@ -100,15 +100,19 @@
       </label>
 
       <div class="field">
-        <span>上传回忆照片（最多 6 张，本地预览不上传服务器）</span>
-        <input id="inputPhotos" type="file" accept="image/*" multiple />
+        <span>上传回忆照片（最多 6 张，仅本地预览不上传服务器）</span>
+        <input id="inputPhotos" type="file" accept="image/*" multiple style="display:none;" />
         <div id="photoPreview" class="photo-preview"></div>
       </div>
 
       <div class="field">
-        <span>背景烟火底片（可选：导入 Flow / 实拍 MP4，自动与烟花叠加）</span>
-        <input id="inputBgVideo" type="file" accept="video/mp4,video/webm,video/*" />
-        <button id="btnClearBgVideo" class="btn-sec hidden" type="button">清除自定义背景视频</button>
+        <span>背景烟火底片（可选：导入实拍或 Flow 视频）</span>
+        <input id="inputBgVideo" type="file" accept="video/mp4,video/webm,video/*" style="display:none;" />
+        <div class="row-actions" style="display:flex;gap:8px;">
+          <button id="btnPickBgVideo" class="btn-sec" type="button">🎬 选择背景视频</button>
+          <button id="btnClearBgVideo" class="btn-sec hidden" type="button">清除背景视频</button>
+        </div>
+        <small id="bgVideoFileName" style="font-size:11px;color:rgba(247,244,235,0.6);">当前使用默认模板烟火底片</small>
       </div>
 
       <div class="field row-actions">
@@ -116,16 +120,15 @@
         <button id="btnSimCountdown" class="btn-sec" type="button">⏱ 模拟5秒倒数</button>
       </div>
 
-      <div class="field row-actions">
+      <div class="field">
         <button id="btnFinale" class="btn-sec" type="button">🎇 齐射烟火大赏</button>
-        <button id="btnRecord" class="btn-sec" type="button">⏺ 录制视频</button>
       </div>
 
       <p class="hint">
-        <strong>手势说明：</strong>张开手掌＝绽放大烟花；食指移动＝拖尾连发；握拳＝粒子凝聚成文字/爱心。
+        <strong>打不开或手势受限？</strong>若从微信/抖音内点开，请点右上角选择<strong>「在浏览器中打开」</strong>（推荐 Safari / Chrome）。关闭手势仍可直接点击/滑动屏幕放烟花。
       </p>
       <p class="hint">
-        <strong>小提示：</strong>手机微信/抖音内置浏览器可能限制摄像头，关闭手势仍可直接点击/滑动放烟花。
+        <strong>手势说明：</strong>张开手掌＝绽放大烟花；食指移动＝拖尾连发；握拳一次＝凝聚主字（松手可再触发）；比耶＝爱心齐射。
       </p>
     </div>
   </aside>

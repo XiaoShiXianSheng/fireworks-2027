@@ -1351,7 +1351,8 @@
     });
   }
 
-  document.getElementById('btnRecord').addEventListener('click', startRecording);
+  const btnRecLegacy = document.getElementById('btnRecord');
+  if (btnRecLegacy) btnRecLegacy.addEventListener('click', startRecording);
   document.getElementById('btnStopRec').addEventListener('click', () => {
     if (recorder && recorder.state === 'recording') {
       recorder.stop();
@@ -1444,6 +1445,12 @@
     }
   });
 
+  const btnPickBgVideo = document.getElementById('btnPickBgVideo');
+  const bgVideoFileName = document.getElementById('bgVideoFileName');
+  if (btnPickBgVideo && inputBgVideo) {
+    btnPickBgVideo.addEventListener('click', () => inputBgVideo.click());
+  }
+
   if (inputBgVideo) {
     inputBgVideo.addEventListener('change', () => {
       const file = inputBgVideo.files && inputBgVideo.files[0];
@@ -1452,6 +1459,7 @@
       state.customBgUrl = URL.createObjectURL(file);
       activateBgVideo(state.customBgUrl);
       btnClearBgVideo.classList.remove('hidden');
+      if (bgVideoFileName) bgVideoFileName.textContent = `已选视频：${file.name}`;
       showToast('已载入自定义烟火视频底片，录屏将一并导出！');
     });
   }
@@ -1466,6 +1474,7 @@
       bgVideo.classList.add('hidden');
       btnClearBgVideo.classList.add('hidden');
       inputBgVideo.value = '';
+      if (bgVideoFileName) bgVideoFileName.textContent = '当前使用默认模板烟火底片';
       tryLoadTemplateVideo(state.template);
       showToast('已恢复默认烟火背景');
     });
