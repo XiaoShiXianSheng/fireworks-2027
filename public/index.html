@@ -81,10 +81,17 @@
 
       <label class="field">
         <span style="display:flex;justify-content:space-between;align-items:center;">
-          <span>祝福副文案</span>
+          <span>祝福副文案（可选身份自动生成，也可手改）</span>
           <button id="btnRandomWish" type="button" style="border:1px solid rgba(247,210,122,0.4);background:rgba(247,210,122,0.12);color:#f7d27a;border-radius:999px;padding:2px 8px;font-size:11px;cursor:pointer;">🎲 随机一句</button>
         </span>
-        <input id="inputSubText" type="text" maxlength="24" value="万事胜意 · 岁岁平安" placeholder="一句话祝福" />
+        <div id="roleChips" style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0;">
+          <button type="button" class="chip active" data-role="general" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(247,210,122,0.4);background:rgba(247,210,122,0.16);color:#f7d27a;cursor:pointer;">通用</button>
+          <button type="button" class="chip" data-role="lover" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">恋人</button>
+          <button type="button" class="chip" data-role="bestie" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">闺蜜</button>
+          <button type="button" class="chip" data-role="family" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">家人</button>
+          <button type="button" class="chip" data-role="friend" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">朋友</button>
+        </div>
+        <input id="inputSubText" type="text" maxlength="28" value="万事胜意 · 岁岁平安" placeholder="一句话祝福" />
       </label>
 
       <label class="field">

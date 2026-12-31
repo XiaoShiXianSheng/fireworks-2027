@@ -1277,20 +1277,68 @@
     launchFinale();
   });
 
-  const WISH_POOL = [
-    '万事胜意 · 岁岁平安',
-    '新年有新愿，所念皆所成',
-    '愿你眼中总有光芒，心怀热爱',
-    '2027 奔赴下一场山海与烟火',
-    '平安喜乐，所得皆所期',
-    '愿岁月温柔，所有美好如期而至',
-    '前路浩浩荡荡，万事尽可期待',
-    '愿今年所有的遗憾，都是明年惊喜的铺垫',
-    '日有熹，月有光，富且昌，寿而康',
-    '祝你发光，也祝你自在随心',
-    '凛冬散尽，星河长明',
-    '烟火起，照人间，喜悦无边，举杯敬此年',
-  ];
+  const WISH_POOLS = {
+    general: [
+      '万事胜意 · 岁岁平安',
+      '新年有新愿，所念皆所成',
+      '2027 奔赴下一场山海与烟火',
+      '平安喜乐，所得皆所期',
+      '前路浩浩荡荡，万事尽可期待',
+      '烟火起，照人间，举杯敬此年',
+    ],
+    lover: [
+      '岁岁年年，烟火与你都耀眼',
+      '2027 的第一份心动依然是你',
+      '愿新的一年，四季都有你陪我',
+      '山河远阔，唯你是我的人间烟火',
+    ],
+    bestie: [
+      '新的一年继续一起发财一起发光',
+      '愿我们永远有说走就走的底气',
+      '岁岁有今朝，友谊永不散场',
+      '2027 一起美美哒、开心加倍',
+    ],
+    family: [
+      '愿家人平安顺遂，身体健康',
+      '灯火可亲，家人安康就是最好的年',
+      '岁岁常欢愉，万事皆顺意',
+      '新的一年，少点操劳多点笑容',
+    ],
+    friend: [
+      '祝你暴富开心，好运连连',
+      '2027 一起解锁更多好风景',
+      '凡是过往皆为序章，前程似锦',
+      '有福同享，新一年继续相聚',
+    ],
+  };
+
+  let activeRole = 'general';
+
+  function pickWishForRole(role = activeRole) {
+    const pool = WISH_POOLS[role] || WISH_POOLS.general;
+    const rawName = (inputTargetName.value || '').trim();
+    const candidates = pool.filter((w) => !inputSubText.value.includes(w));
+    const base = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
+    const finalText = rawName ? `${rawName}，${base}` : base;
+    inputSubText.value = finalText.slice(0, 28);
+    state.subText = inputSubText.value;
+    heroSubtitle.textContent = inputSubText.value;
+  }
+
+  document.querySelectorAll('#roleChips [data-role]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeRole = btn.dataset.role || 'general';
+      document.querySelectorAll('#roleChips [data-role]').forEach((el) => {
+        const isActive = el === btn;
+        el.classList.toggle('active', isActive);
+        el.style.borderColor = isActive ? 'rgba(247,210,122,0.4)' : 'rgba(255,255,255,0.18)';
+        el.style.background = isActive ? 'rgba(247,210,122,0.16)' : 'rgba(255,255,255,0.06)';
+        el.style.color = isActive ? '#f7d27a' : '#f7f4eb';
+      });
+      pickWishForRole(activeRole);
+      showToast('已按身份生成专属祝福 ✨', 1400);
+    });
+  });
 
   const btnQuickRec = document.getElementById('btnQuickRec');
   if (btnQuickRec) btnQuickRec.addEventListener('click', startRecording);
@@ -1298,11 +1346,7 @@
   const btnRandomWish = document.getElementById('btnRandomWish');
   if (btnRandomWish) {
     btnRandomWish.addEventListener('click', () => {
-      const candidates = WISH_POOL.filter((w) => w !== inputSubText.value.trim());
-      const pick = candidates[Math.floor(Math.random() * candidates.length)] || WISH_POOL[0];
-      inputSubText.value = pick;
-      state.subText = pick;
-      heroSubtitle.textContent = pick;
+      pickWishForRole(activeRole);
       showToast('已随机切换祝福语 ✨', 1400);
     });
   }
