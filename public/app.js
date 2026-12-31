@@ -1486,6 +1486,8 @@
   // 加载可选摄像头手势（固定版本 MediaPipe Hands CDN + 错误显式提示 + 多源回退）
   const MP_VERSION = '0.4.1675469240';
   const MP_BASES = [
+    // 同源本地优先：模型与 wasm 已随站点发布，国内访问不再依赖 jsdelivr/unpkg
+    './vendor/hands',
     `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MP_VERSION}`,
     `https://unpkg.com/@mediapipe/hands@${MP_VERSION}`,
   ];
