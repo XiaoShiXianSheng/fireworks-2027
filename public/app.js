@@ -1122,9 +1122,26 @@
         }),
       });
       const data = await res.json();
-      if (data.checkoutUrl) {
-        window.open(data.checkoutUrl, '_blank', 'noopener');
-        payStatusLine.textContent = '已打开一人付收银台，支付完成后点「我已支付，刷新权益」。';
+      if (data.checkoutUrl || data.purchaseQrCode) {
+        const payLink = data.purchaseQrCode || data.checkoutUrl;
+        payDebugNote.classList.remove('hidden');
+        payDebugNote.innerHTML = '';
+        const tip = document.createElement('div');
+        tip.textContent = '请使用手机支付宝扫码完成 ¥' + (data.price || '9.90') + ' 支付（手机端可直接点下方打开支付宝）：';
+        payDebugNote.appendChild(tip);
+        const link = document.createElement('a');
+        link.href = payLink;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = '👉 点击打开支付宝收款页 / 二维码';
+        link.style.cssText = 'display:inline-block;margin-top:8px;color:#f7d27a;font-weight:700;text-decoration:underline;';
+        payDebugNote.appendChild(link);
+        if (data.checkoutUrl && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+          window.location.href = data.checkoutUrl;
+        } else {
+          window.open(payLink, '_blank', 'noopener');
+        }
+        payStatusLine.textContent = '已生成真实支付宝订单，付款成功后点「我已支付，刷新权益」自动去水印！';
         return;
       }
       if (res.ok && data.unlocked && data.mode === 'demo') {
