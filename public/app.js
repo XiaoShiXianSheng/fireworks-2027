@@ -438,17 +438,19 @@
     }
   }
 
-  // 文字 / 爱心粒子聚合
+  // 文字 / 爱心粒子聚合（放大字号与粒子亮度，确保手机竖屏和桌面端都震撼）
   function sampleTextPoints(text) {
     const off = document.createElement('canvas');
-    const ow = Math.min(820, Math.floor(W * 0.9));
-    const oh = 260;
+    const ow = Math.min(1100, Math.floor(W * 0.94));
+    const oh = Math.max(280, Math.floor(H * 0.36));
     off.width = ow;
     off.height = oh;
     const octx = off.getContext('2d');
     octx.clearRect(0, 0, ow, oh);
-    const fontSize = Math.max(48, Math.min(132, Math.floor(ow / Math.max(2.6, text.length * 1.05))));
-    octx.font = `800 ${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+    const maxByWidth = Math.floor((ow * 0.92) / Math.max(2.1, text.length * 0.62));
+    const maxByHeight = Math.floor(oh * 0.78);
+    const fontSize = Math.max(76, Math.min(240, maxByWidth, maxByHeight));
+    octx.font = `900 ${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
     octx.fillStyle = '#ffffff';
     octx.textAlign = 'center';
     octx.textBaseline = 'middle';
@@ -459,10 +461,10 @@
     const step = W < 600 ? 5 : 6;
     for (let y = 0; y < oh; y += step) {
       for (let x = 0; x < ow; x += step) {
-        if (img[(y * ow + x) * 4 + 3] > 140) {
+        if (img[(y * ow + x) * 4 + 3] > 120) {
           pts.push({
             tx: W / 2 - ow / 2 + x,
-            ty: H * 0.44 - oh / 2 + y,
+            ty: H * 0.45 - oh / 2 + y,
           });
         }
       }
@@ -507,7 +509,7 @@
         tx: p.tx,
         ty: p.ty,
         hue: palette[Math.floor(Math.random() * palette.length)],
-        size: Math.random() * 1.4 + 1.5,
+        size: Math.random() * 1.8 + 2.0,
       };
     });
     morphActiveUntil = Date.now() + durationMs;
