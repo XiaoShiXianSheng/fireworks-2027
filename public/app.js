@@ -1,0 +1,933 @@
+/**
+ * 2027 跨年烟火大会前端核心
+ * 支持：3 大模板、文字/爱心粒子聚合、本地照片回忆墙、点击/滑动烟花、
+ *       可选 MediaPipe 手势控制、Web Audio 合成音效、浏览器一键录屏、一人付（opcpay）前端对接。
+ */
+
+(() => {
+  const canvas = document.getElementById('scene');
+  const ctx = canvas.getContext('2d');
+  const photoLayer = document.getElementById('photoLayer');
+  const watermarkEl = document.getElementById('watermark');
+  const heroHud = document.getElementById('heroHud');
+  const heroBadge = document.getElementById('heroBadge');
+  const heroSubtitle = document.getElementById('heroSubtitle');
+  const cdHours = document.getElementById('cdHours');
+  const cdMins = document.getElementById('cdMins');
+  const cdSecs = document.getElementById('cdSecs');
+  const bigCount = document.getElementById('bigCount');
+
+  const bottomBar = document.getElementById('bottomBar');
+  const btnShowHud = document.getElementById('btnShowHud');
+  const drawer = document.getElementById('drawer');
+  const camBox = document.getElementById('camBox');
+  const camVideo = document.getElementById('camVideo');
+  const camOverlay = document.getElementById('camOverlay');
+  const gestureLabel = document.getElementById('gestureLabel');
+  const recBadge = document.getElementById('recBadge');
+  const recText = document.getElementById('recText');
+  const payModal = document.getElementById('payModal');
+  const payStatusLine = document.getElementById('payStatusLine');
+  const payPrice = document.getElementById('payPrice');
+  const payPlanName = document.getElementById('payPlanName');
+  const payDebugNote = document.getElementById('payDebugNote');
+  const toastEl = document.getElementById('toast');
+
+  const inputMainText = document.getElementById('inputMainText');
+  const inputSubText = document.getElementById('inputSubText');
+  const inputTargetName = document.getElementById('inputTargetName');
+  const inputPhotos = document.getElementById('inputPhotos');
+  const photoPreview = document.getElementById('photoPreview');
+
+  // 状态管理
+  const state = {
+    template: 'countdown', // countdown | photos | love
+    mainText: '2027',
+    subText: '万事胜意 · 岁岁平安',
+    targetName: '',
+    photos: [], // { url, name }
+    photoTimer: 0,
+    unlocked: false,
+    soundOn: false,
+    gestureOn: false,
+    simTimer: null,
+    userId: getOrCreateUserId(),
+    payConfig: { mode: 'demo', price: '9.9', planName: '2027 跨年无水印定制包' },
+    lastLaunchTime: 0,
+  };
+
+  let W = 0;
+  let H = 0;
+  let DPR = Math.min(window.devicePixelRatio || 1, 2);
+  let fireworks = [];
+  let sparks = [];
+  let morphParticles = [];
+  let stars = [];
+  let morphActiveUntil = 0;
+  let audioCtx = null;
+
+  // 录屏相关
+  let recorder = null;
+  let recChunks = [];
+  let recStart = 0;
+  let recInterval = null;
+
+  // 手势相关
+  let handsStream = null;
+  let handsDetector = null;
+  let handLoopRunning = false;
+  let lastGestureAction = 0;
+
+  function getOrCreateUserId() {
+    const key = 'fw2027_uid';
+    let uid = localStorage.getItem(key);
+    if (!uid) {
+      uid = 'u_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      localStorage.setItem(key, uid);
+    }
+    return uid;
+  }
+
+  function showToast(msg, ms = 2200) {
+    toastEl.textContent = msg;
+    toastEl.classList.remove('hidden');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => toastEl.classList.add('hidden'), ms);
+  }
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    initStars();
+  }
+
+  function initStars() {
+    stars = [];
+    const count = Math.min(120, Math.floor((W * H) / 11000));
+    for (let i = 0; i < count; i++) {
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H * 0.78,
+        r: Math.random() * 1.4 + 0.3,
+        a: Math.random() * 0.7 + 0.2,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
+  // 合成音效（无需外链音频文件）
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playBoom(volume = 0.22) {
+    if (!state.soundOn || !audioCtx) return;
+    try {
+      const now = audioCtx.currentTime;
+      const bufSize = audioCtx.sampleRate * 0.45;
+      const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (audioCtx.sampleRate * 0.14));
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = buf;
+
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(620, now);
+      filter.frequency.exponentialRampToValueAtTime(95, now + 0.42);
+
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioCtx.destination);
+      noise.start(now);
+    } catch {
+      // 忽略音频播放异常
+    }
+  }
+
+  // 配色方案（随模板切换）
+  function getPalette() {
+    if (state.template === 'love') {
+      return [335, 350, 15, 300, 320, 42];
+    }
+    if (state.template === 'photos') {
+      return [38, 46, 24, 340, 200, 52];
+    }
+    return [42, 28, 350, 195, 280, 55, 16];
+  }
+
+  class Rocket {
+    constructor(sx, sy, tx, ty, hue, pattern = 'normal') {
+      this.x = sx;
+      this.y = sy;
+      this.tx = tx;
+      this.ty = ty;
+      this.hue = hue;
+      this.pattern = pattern;
+      this.trail = [];
+      const angle = Math.atan2(ty - sy, tx - sx);
+      const speed = 10 + Math.random() * 4;
+      this.vx = Math.cos(angle) * speed;
+      this.vy = Math.sin(angle) * speed;
+      this.alive = true;
+    }
+
+    update() {
+      this.trail.push([this.x, this.y]);
+      if (this.trail.length > 7) this.trail.shift();
+
+      this.x += this.vx;
+      this.y += this.vy;
+      this.vx *= 0.992;
+      this.vy *= 0.992;
+
+      const dist = Math.hypot(this.tx - this.x, this.ty - this.y);
+      if (dist < 18 || this.y <= this.ty) {
+        this.alive = false;
+        explode(this.tx, this.ty, this.hue, this.pattern);
+      }
+    }
+
+    draw() {
+      if (this.trail.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(this.trail[0][0], this.trail[0][1]);
+      ctx.lineTo(this.x, this.y);
+      ctx.strokeStyle = `hsla(${this.hue}, 100%, 75%, 0.9)`;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff9df';
+      ctx.fill();
+    }
+  }
+
+  class Spark {
+    constructor(x, y, vx, vy, hue, size = 2.1, decay = 0.015, gravity = 0.09) {
+      this.x = x;
+      this.y = y;
+      this.vx = vx;
+      this.vy = vy;
+      this.hue = hue;
+      this.size = size;
+      this.alpha = 1;
+      this.decay = decay;
+      this.gravity = gravity;
+      this.trail = [];
+    }
+
+    update() {
+      this.trail.push([this.x, this.y]);
+      if (this.trail.length > 5) this.trail.shift();
+      this.vx *= 0.972;
+      this.vy *= 0.972;
+      this.vy += this.gravity;
+      this.x += this.vx;
+      this.y += this.vy;
+      this.alpha -= this.decay;
+    }
+
+    draw() {
+      if (this.alpha <= 0) return;
+      const last = this.trail[0] || [this.x, this.y];
+      ctx.beginPath();
+      ctx.moveTo(last[0], last[1]);
+      ctx.lineTo(this.x, this.y);
+      ctx.strokeStyle = `hsla(${this.hue}, 100%, 68%, ${this.alpha})`;
+      ctx.lineWidth = this.size;
+      ctx.stroke();
+    }
+  }
+
+  function launchFirework(tx, ty, pattern) {
+    const palette = getPalette();
+    const hue = palette[Math.floor(Math.random() * palette.length)];
+    const sx = W * (0.2 + Math.random() * 0.6);
+    const chosenPattern = pattern || (state.template === 'love' && Math.random() < 0.45 ? 'heart' : Math.random() < 0.25 ? 'ring' : 'normal');
+    fireworks.push(new Rocket(sx, H + 8, tx, ty, hue, chosenPattern));
+  }
+
+  function explode(x, y, hue, pattern = 'normal') {
+    playBoom(0.16);
+    const count = pattern === 'heart' ? 78 : pattern === 'ring' ? 60 : 88;
+    for (let i = 0; i < count; i++) {
+      let vx = 0;
+      let vy = 0;
+      if (pattern === 'heart') {
+        const t = (Math.PI * 2 * i) / count;
+        const hx = 16 * Math.pow(Math.sin(t), 3);
+        const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+        const scale = 0.26 + Math.random() * 0.08;
+        vx = hx * scale;
+        vy = hy * scale;
+      } else if (pattern === 'ring') {
+        const ang = (Math.PI * 2 * i) / count;
+        const spd = 4.2 + Math.random() * 0.8;
+        vx = Math.cos(ang) * spd;
+        vy = Math.sin(ang) * spd;
+      } else {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = Math.pow(Math.random(), 0.55) * 6.8 + 0.8;
+        vx = Math.cos(ang) * spd;
+        vy = Math.sin(ang) * spd;
+      }
+      const jitterHue = hue + (Math.random() * 26 - 13);
+      sparks.push(
+        new Spark(
+          x,
+          y,
+          vx,
+          vy,
+          jitterHue,
+          Math.random() * 1.8 + 1.1,
+          0.01 + Math.random() * 0.014,
+          pattern === 'heart' ? 0.04 : 0.085
+        )
+      );
+    }
+
+    // 限制粒子总量保证手机流畅
+    if (sparks.length > 1800) {
+      sparks.splice(0, sparks.length - 1800);
+    }
+  }
+
+  function launchFinale() {
+    for (let i = 0; i < 6; i++) {
+      setTimeout(() => {
+        const tx = W * (0.14 + (i / 5) * 0.72) + (Math.random() * 40 - 20);
+        const ty = H * (0.18 + Math.random() * 0.28);
+        launchFirework(tx, ty, i % 2 === 0 ? 'normal' : state.template === 'love' ? 'heart' : 'ring');
+      }, i * 160);
+    }
+  }
+
+  // 文字 / 爱心粒子聚合
+  function sampleTextPoints(text) {
+    const off = document.createElement('canvas');
+    const ow = Math.min(820, Math.floor(W * 0.9));
+    const oh = 260;
+    off.width = ow;
+    off.height = oh;
+    const octx = off.getContext('2d');
+    octx.clearRect(0, 0, ow, oh);
+    const fontSize = Math.max(48, Math.min(132, Math.floor(ow / Math.max(2.6, text.length * 1.05))));
+    octx.font = `800 ${fontSize}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+    octx.fillStyle = '#ffffff';
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+    octx.fillText(text, ow / 2, oh / 2);
+
+    const img = octx.getImageData(0, 0, ow, oh).data;
+    const pts = [];
+    const step = W < 600 ? 5 : 6;
+    for (let y = 0; y < oh; y += step) {
+      for (let x = 0; x < ow; x += step) {
+        if (img[(y * ow + x) * 4 + 3] > 140) {
+          pts.push({
+            tx: W / 2 - ow / 2 + x,
+            ty: H * 0.44 - oh / 2 + y,
+          });
+        }
+      }
+    }
+    return pts;
+  }
+
+  function sampleHeartPoints(count = 220) {
+    const pts = [];
+    const scale = Math.min(W, H) * 0.0155;
+    for (let i = 0; i < count; i++) {
+      const t = (Math.PI * 2 * i) / count;
+      const hx = 16 * Math.pow(Math.sin(t), 3);
+      const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+      pts.push({
+        tx: W / 2 + hx * scale,
+        ty: H * 0.45 + hy * scale,
+      });
+    }
+    return pts;
+  }
+
+  function triggerMorph(customText, durationMs = 5200) {
+    let pts;
+    if (state.template === 'love' && !customText) {
+      pts = sampleHeartPoints(240);
+      if (state.targetName) {
+        pts = pts.concat(sampleTextPoints(state.targetName));
+      }
+    } else {
+      const text = (customText || state.mainText || '2027').trim();
+      pts = sampleTextPoints(text);
+    }
+
+    const palette = getPalette();
+    morphParticles = pts.map((p) => {
+      const startAngle = Math.random() * Math.PI * 2;
+      const startRadius = Math.max(W, H) * (0.25 + Math.random() * 0.35);
+      return {
+        x: W / 2 + Math.cos(startAngle) * startRadius,
+        y: H * 0.44 + Math.sin(startAngle) * startRadius,
+        tx: p.tx,
+        ty: p.ty,
+        hue: palette[Math.floor(Math.random() * palette.length)],
+        size: Math.random() * 1.4 + 1.5,
+      };
+    });
+    morphActiveUntil = Date.now() + durationMs;
+    playBoom(0.12);
+  }
+
+  // 照片墙漂浮卡片
+  function spawnPhotoCard() {
+    if (state.template !== 'photos' || state.photos.length === 0) return;
+    const item = state.photos[Math.floor(Math.random() * state.photos.length)];
+    const card = document.createElement('div');
+    card.className = 'photo-card';
+    card.style.left = `${8 + Math.random() * 68}%`;
+    card.style.bottom = `-160px`;
+    card.style.setProperty('--rot', `${-10 + Math.random() * 20}deg`);
+    card.style.setProperty('--rot2', `${-8 + Math.random() * 16}deg`);
+
+    const img = document.createElement('img');
+    img.src = item.url;
+    img.alt = item.name || '回忆照片';
+    const caption = document.createElement('span');
+    caption.textContent = state.subText || '2027 新年快乐';
+
+    card.appendChild(img);
+    card.appendChild(caption);
+    photoLayer.appendChild(card);
+
+    setTimeout(() => card.remove(), 9200);
+  }
+
+  // 模板切换
+  function applyTemplate(tpl) {
+    state.template = tpl;
+    document.querySelectorAll('[data-tpl]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.tpl === tpl);
+    });
+
+    photoLayer.innerHTML = '';
+    if (tpl === 'countdown') {
+      heroBadge.textContent = '2027 跨年烟火大会';
+      heroSubtitle.textContent = state.subText || '点击屏幕放烟花 · 开启手势可隔空控火';
+      triggerMorph(state.mainText || '2027', 4200);
+    } else if (tpl === 'photos') {
+      heroBadge.textContent = '跨年回忆照片墙';
+      heroSubtitle.textContent = state.photos.length
+        ? '你的照片正在烟火里升空 ✨'
+        : '点右下角「定制」上传 1～6 张照片即可浮现';
+      if (state.photos.length) spawnPhotoCard();
+      launchFinale();
+    } else if (tpl === 'love') {
+      heroBadge.textContent = state.targetName ? `献给 ${state.targetName} 的 2027` : '2027 爱心表白烟火';
+      heroSubtitle.textContent = state.subText || '愿新的一年，所念皆所愿';
+      triggerMorph('', 5200);
+    }
+  }
+
+  // 实时倒计时（目标 2027-01-01 00:00:00 本地时间）
+  const targetTs = new Date('2027-01-01T00:00:00').getTime();
+  function updateCountdown() {
+    const diff = Math.max(0, targetTs - Date.now());
+    const h = Math.floor(diff / 3600000);
+    const m = Math.floor((diff % 3600000) / 60000);
+    const s = Math.floor((diff % 60000) / 1000);
+    cdHours.textContent = String(h).padStart(2, '0');
+    cdMins.textContent = String(m).padStart(2, '0');
+    cdSecs.textContent = String(s).padStart(2, '0');
+    if (diff === 0 && !updateCountdown._done) {
+      updateCountdown._done = true;
+      heroBadge.textContent = '🎉 2027 新年快乐 🎉';
+      triggerMorph('2027', 6500);
+      launchFinale();
+    }
+  }
+
+  // 模拟 5 秒倒数（方便拍抖音演示）
+  function simulateFiveSecCountdown() {
+    if (state.simTimer) clearInterval(state.simTimer);
+    let n = 5;
+    bigCount.textContent = String(n);
+    bigCount.classList.remove('hidden');
+    state.simTimer = setInterval(() => {
+      n -= 1;
+      if (n <= 0) {
+        clearInterval(state.simTimer);
+        state.simTimer = null;
+        bigCount.classList.add('hidden');
+        triggerMorph(state.template === 'love' ? '' : state.mainText || '2027', 6000);
+        launchFinale();
+        return;
+      }
+      bigCount.textContent = String(n);
+      bigCount.style.animation = 'none';
+      void bigCount.offsetWidth;
+      bigCount.style.animation = 'pulseCount 0.9s ease-out';
+    }, 1000);
+  }
+
+  // 主渲染循环
+  function tick(now) {
+    requestAnimationFrame(tick);
+
+    // 渐变夜空尾迹
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgba(4, 6, 16, 0.22)';
+    ctx.fillRect(0, 0, W, H);
+
+    // 闪烁星空
+    for (const s of stars) {
+      const a = s.a * (0.65 + 0.35 * Math.sin(now * 0.002 + s.phase));
+      ctx.fillStyle = `rgba(255, 248, 225, ${a})`;
+      ctx.fillRect(s.x, s.y, s.r, s.r);
+    }
+
+    // 烟花高光混合
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (let i = fireworks.length - 1; i >= 0; i--) {
+      fireworks[i].update();
+      fireworks[i].draw();
+      if (!fireworks[i].alive) fireworks.splice(i, 1);
+    }
+
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      sparks[i].update();
+      sparks[i].draw();
+      if (sparks[i].alpha <= 0.02) sparks.splice(i, 1);
+    }
+
+    // 凝聚粒子
+    if (morphParticles.length) {
+      const fadeOut = Date.now() > morphActiveUntil;
+      for (let i = morphParticles.length - 1; i >= 0; i--) {
+        const p = morphParticles[i];
+        p.x += (p.tx - p.x) * 0.095;
+        p.y += (p.ty - p.y) * 0.095;
+        if (fadeOut) {
+          p.ty += 1.6;
+          p.size *= 0.975;
+        }
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${p.hue}, 100%, 76%, ${fadeOut ? 0.55 : 0.95})`;
+        ctx.fill();
+        if (fadeOut && p.size < 0.25) {
+          morphParticles.splice(i, 1);
+        }
+      }
+    }
+
+    // 自动氛围烟花
+    if (Math.random() < (state.template === 'love' ? 0.025 : 0.036)) {
+      launchFirework(
+        W * (0.12 + Math.random() * 0.76),
+        H * (0.16 + Math.random() * 0.34)
+      );
+    }
+
+    // 照片墙定时浮现
+    if (state.template === 'photos' && state.photos.length && now - state.photoTimer > 2600) {
+      state.photoTimer = now;
+      spawnPhotoCard();
+    }
+  }
+
+  // 一键录制画布视频（WebM）
+  function startRecording() {
+    if (recorder && recorder.state === 'recording') {
+      showToast('正在录制中…');
+      return;
+    }
+    if (!canvas.captureStream || !window.MediaRecorder) {
+      showToast('当前浏览器不支持直接录屏，请用系统录屏功能');
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(30);
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      recorder = new MediaRecorder(stream, { mimeType: mime });
+      recChunks = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recChunks.push(e.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recChunks, { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `2027-fireworks-${state.template}.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        clearInterval(recInterval);
+        recBadge.classList.add('hidden');
+        showToast('视频已保存！可直接剪辑发抖音');
+      };
+      recorder.start();
+      recStart = Date.now();
+      recBadge.classList.remove('hidden');
+      recInterval = setInterval(() => {
+        const sec = Math.floor((Date.now() - recStart) / 1000);
+        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+        const ss = String(sec % 60).padStart(2, '0');
+        recText.textContent = `录制中 ${mm}:${ss}`;
+      }, 300);
+      drawer.classList.add('hidden');
+      showToast('开始录制烟火画布，点击「停止并保存」导出');
+    } catch {
+      showToast('启动录制失败，请改用手机/电脑系统录屏');
+    }
+  }
+
+  // 加载可选摄像头手势（MediaPipe Hands CDN，失败自动降级）
+  async function toggleGesture() {
+    if (state.gestureOn) {
+      stopGesture();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('当前浏览器不支持摄像头，请直接点击屏幕放烟花');
+      return;
+    }
+    try {
+      handsStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: 320, height: 240 },
+        audio: false,
+      });
+      camVideo.srcObject = handsStream;
+      await camVideo.play();
+      camBox.classList.remove('hidden');
+      state.gestureOn = true;
+      gestureLabel.textContent = '正在加载手势模型…';
+
+      if (!window.Hands) {
+        await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+      }
+
+      if (window.Hands) {
+        handsDetector = new window.Hands({
+          locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+        });
+        handsDetector.setOptions({
+          maxNumHands: 1,
+          modelComplexity: 0,
+          minDetectionConfidence: 0.6,
+          minTrackingConfidence: 0.55,
+        });
+        handsDetector.onResults(onHandResults);
+        handLoopRunning = true;
+        gestureLabel.textContent = '张掌放烟花 / 握拳聚字';
+        runHandLoop();
+      } else {
+        gestureLabel.textContent = '模型加载失败，可点击放烟花';
+      }
+    } catch {
+      stopGesture();
+      showToast('未获得摄像头权限，已保持点击放烟花模式');
+    }
+  }
+
+  function stopGesture() {
+    state.gestureOn = false;
+    handLoopRunning = false;
+    if (handsStream) {
+      handsStream.getTracks().forEach((t) => t.stop());
+      handsStream = null;
+    }
+    camBox.classList.add('hidden');
+  }
+
+  async function runHandLoop() {
+    if (!handLoopRunning || !handsDetector || camVideo.readyState < 2) {
+      if (handLoopRunning) requestAnimationFrame(runHandLoop);
+      return;
+    }
+    try {
+      await handsDetector.send({ image: camVideo });
+    } catch {
+      // 忽略单帧推理错误
+    }
+    if (handLoopRunning) requestAnimationFrame(runHandLoop);
+  }
+
+  function onHandResults(results) {
+    const octx = camOverlay.getContext('2d');
+    camOverlay.width = camVideo.videoWidth || 320;
+    camOverlay.height = camVideo.videoHeight || 240;
+    octx.clearRect(0, 0, camOverlay.width, camOverlay.height);
+
+    if (!results.multiHandLandmarks || !results.multiHandLandmarks.length) {
+      gestureLabel.textContent = '把手伸进镜头试试';
+      return;
+    }
+    const lm = results.multiHandLandmarks[0];
+    octx.fillStyle = '#f7d27a';
+    for (const p of lm) {
+      octx.beginPath();
+      octx.arc(p.x * camOverlay.width, p.y * camOverlay.height, 3, 0, Math.PI * 2);
+      octx.fill();
+    }
+
+    // 简单判断指尖是否张开（比较指尖到掌心距离）
+    const wrist = lm[0];
+    const tips = [8, 12, 16, 20];
+    let extended = 0;
+    for (const idx of tips) {
+      if (Math.hypot(lm[idx].x - wrist.x, lm[idx].y - wrist.y) > 0.28) {
+        extended++;
+      }
+    }
+
+    const now = Date.now();
+    const indexTip = lm[8];
+    const tx = (1 - indexTip.x) * W; // 镜像映射到画布
+    const ty = indexTip.y * H * 0.72;
+
+    if (extended >= 4 && now - lastGestureAction > 450) {
+      lastGestureAction = now;
+      gestureLabel.textContent = '张掌 · 绽放烟花';
+      launchFirework(tx, ty);
+      launchFirework(W * (0.2 + Math.random() * 0.6), H * (0.18 + Math.random() * 0.25));
+    } else if (extended === 0 && now - lastGestureAction > 2200) {
+      lastGestureAction = now;
+      gestureLabel.textContent = '握拳 · 凝聚主字';
+      triggerMorph(state.template === 'love' ? '' : state.mainText || '2027', 4200);
+    } else if (extended === 1 && now - lastGestureAction > 260) {
+      lastGestureAction = now;
+      gestureLabel.textContent = '食指 · 指尖连发';
+      launchFirework(tx, ty);
+    }
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = resolve;
+      document.head.appendChild(s);
+    });
+  }
+
+  // 一人付（opcpay）前端状态与下单逻辑
+  async function loadPayStatus() {
+    try {
+      const res = await fetch(`/api/pay/status?userId=${encodeURIComponent(state.userId)}`);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      state.payConfig = data;
+      payPrice.textContent = data.price || '9.9';
+      payPlanName.textContent = data.planName || '2027 跨年无水印定制包';
+      if (data.unlocked) {
+        setUnlocked(true);
+        payStatusLine.textContent = '已解锁无水印版，可直接录制导出！';
+      } else if (data.mode === 'opcpay') {
+        payStatusLine.textContent = '已连接「一人付」支付宝收款通道（实时直达）。';
+      } else {
+        payStatusLine.textContent = '当前为本地演示模式（未配置一人付 .env 密钥），点下方可体验解锁流程。';
+      }
+    } catch {
+      payStatusLine.textContent = '未检测到本地后端服务（纯静态演示模式），仍可预览全部模板。';
+    }
+  }
+
+  function setUnlocked(val) {
+    state.unlocked = Boolean(val);
+    watermarkEl.classList.toggle('hidden', state.unlocked);
+    const btn = document.getElementById('btnUnlock');
+    if (state.unlocked) {
+      btn.textContent = '✅ 已解锁';
+    }
+  }
+
+  async function handlePayClick() {
+    try {
+      const res = await fetch('/api/pay/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: state.userId,
+          template: state.template,
+        }),
+      });
+      const data = await res.json();
+      if (data.checkoutUrl) {
+        window.open(data.checkoutUrl, '_blank', 'noopener');
+        payStatusLine.textContent = '已打开一人付收银台，支付完成后点「我已支付，刷新权益」。';
+        return;
+      }
+      if (data.unlocked) {
+        setUnlocked(true);
+        payModal.classList.add('hidden');
+        showToast('演示模式已解锁无水印！');
+        return;
+      }
+      payDebugNote.classList.remove('hidden');
+      payDebugNote.textContent = data.message || '请在 server/.env 配置一人付（opcpay）参数后启用真实收款。';
+    } catch {
+      setUnlocked(true);
+      payModal.classList.add('hidden');
+      showToast('纯静态演示已临时去水印（接入后端后需真实付款）');
+    }
+  }
+
+  // 事件绑定
+  window.addEventListener('resize', resize);
+
+  canvas.addEventListener('pointerdown', (e) => {
+    ensureAudio();
+    launchFirework(e.clientX, e.clientY);
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.buttons !== 1) return;
+    const now = Date.now();
+    if (now - state.lastLaunchTime > 180) {
+      state.lastLaunchTime = now;
+      launchFirework(e.clientX, e.clientY);
+    }
+  });
+
+  document.querySelectorAll('[data-tpl]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ensureAudio();
+      applyTemplate(btn.dataset.tpl);
+    });
+  });
+
+  document.getElementById('btnGesture').addEventListener('click', toggleGesture);
+
+  document.getElementById('btnSound').addEventListener('click', (e) => {
+    ensureAudio();
+    state.soundOn = !state.soundOn;
+    e.currentTarget.textContent = state.soundOn ? '🔊 音效' : '🔇 音效';
+    if (state.soundOn) playBoom(0.18);
+  });
+
+  document.getElementById('btnPanel').addEventListener('click', () => {
+    drawer.classList.toggle('hidden');
+  });
+
+  document.getElementById('btnCloseDrawer').addEventListener('click', () => {
+    drawer.classList.add('hidden');
+  });
+
+  document.getElementById('btnClean').addEventListener('click', () => {
+    heroHud.classList.add('hidden');
+    bottomBar.classList.add('hidden');
+    drawer.classList.add('hidden');
+    btnShowHud.classList.remove('hidden');
+    showToast('已进入纯净录屏模式，点右下角恢复');
+  });
+
+  btnShowHud.addEventListener('click', () => {
+    heroHud.classList.remove('hidden');
+    bottomBar.classList.remove('hidden');
+    btnShowHud.classList.add('hidden');
+  });
+
+  document.getElementById('btnUnlock').addEventListener('click', () => {
+    payModal.classList.remove('hidden');
+    loadPayStatus();
+  });
+
+  document.getElementById('btnClosePay').addEventListener('click', () => {
+    payModal.classList.add('hidden');
+  });
+
+  document.getElementById('btnPayNow').addEventListener('click', handlePayClick);
+  document.getElementById('btnCheckAccess').addEventListener('click', loadPayStatus);
+
+  document.getElementById('btnMorphText').addEventListener('click', () => {
+    ensureAudio();
+    state.mainText = inputMainText.value.trim() || '2027';
+    triggerMorph(state.mainText, 5200);
+    drawer.classList.add('hidden');
+  });
+
+  document.getElementById('btnSimCountdown').addEventListener('click', () => {
+    ensureAudio();
+    drawer.classList.add('hidden');
+    simulateFiveSecCountdown();
+  });
+
+  document.getElementById('btnFinale').addEventListener('click', () => {
+    ensureAudio();
+    drawer.classList.add('hidden');
+    launchFinale();
+  });
+
+  document.getElementById('btnRecord').addEventListener('click', startRecording);
+  document.getElementById('btnStopRec').addEventListener('click', () => {
+    if (recorder && recorder.state === 'recording') {
+      recorder.stop();
+    }
+  });
+
+  inputMainText.addEventListener('input', () => {
+    state.mainText = inputMainText.value.trim() || '2027';
+  });
+
+  inputSubText.addEventListener('input', () => {
+    state.subText = inputSubText.value.trim() || '万事胜意 · 岁岁平安';
+    heroSubtitle.textContent = state.subText;
+  });
+
+  inputTargetName.addEventListener('input', () => {
+    state.targetName = inputTargetName.value.trim();
+    if (state.template === 'love') {
+      heroBadge.textContent = state.targetName ? `献给 ${state.targetName} 的 2027` : '2027 爱心表白烟火';
+    }
+  });
+
+  inputPhotos.addEventListener('change', () => {
+    const files = Array.from(inputPhotos.files || []).slice(0, 6);
+    state.photos.forEach((p) => URL.revokeObjectURL(p.url));
+    state.photos = files.map((file) => ({
+      url: URL.createObjectURL(file),
+      name: file.name,
+    }));
+    photoPreview.innerHTML = '';
+    state.photos.forEach((p) => {
+      const img = document.createElement('img');
+      img.src = p.url;
+      img.alt = p.name;
+      photoPreview.appendChild(img);
+    });
+    if (state.photos.length) {
+      applyTemplate('photos');
+      showToast(`已导入 ${state.photos.length} 张照片（仅本地浏览）`);
+    }
+  });
+
+  // 启动
+  resize();
+  updateCountdown();
+  setInterval(updateCountdown, 1000);
+  requestAnimationFrame(tick);
+  triggerMorph('2027', 3800);
+  launchFinale();
+})();

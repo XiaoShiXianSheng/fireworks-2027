@@ -1,0 +1,14 @@
+{
+  "name": "fireworks-2027",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "2027 跨年烟火大会（手势控制 + 3 模板定制 + 一人付 opcpay 接入适配层）",
+  "scripts": {
+    "start": "node server/index.js",
+    "check": "node --check server/index.js && node --check server/opcpay-adapter.js && node --check public/app.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
