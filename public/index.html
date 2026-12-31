@@ -58,6 +58,7 @@
     <button id="btnGesture" class="btn-icon" type="button" title="开启摄像头手势控制">✋ 手势</button>
     <button id="btnSound" class="btn-icon" type="button" title="开启/关闭音效">🔊 音效</button>
     <button id="btnPanel" class="btn-icon" type="button" title="定制文案与照片">⚙️ 定制</button>
+    <button id="btnQuickRec" class="btn-icon" type="button" title="直接录制导出视频">⏺ 录视频</button>
     <button id="btnClean" class="btn-icon" type="button" title="隐藏UI纯净录屏">🎬 纯净</button>
     <button id="btnUnlock" class="btn-primary" type="button">✨ 解锁无水印</button>
   </div>
@@ -79,7 +80,10 @@
       </label>
 
       <label class="field">
-        <span>祝福副文案</span>
+        <span style="display:flex;justify-content:space-between;align-items:center;">
+          <span>祝福副文案</span>
+          <button id="btnRandomWish" type="button" style="border:1px solid rgba(247,210,122,0.4);background:rgba(247,210,122,0.12);color:#f7d27a;border-radius:999px;padding:2px 8px;font-size:11px;cursor:pointer;">🎲 随机一句</button>
+        </span>
         <input id="inputSubText" type="text" maxlength="24" value="万事胜意 · 岁岁平安" placeholder="一句话祝福" />
       </label>
 
@@ -144,6 +148,23 @@
         </div>
 
         <div id="payDebugNote" class="hint hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 录屏导出预览弹窗 -->
+  <div id="recModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="recModalTitle">视频已生成 ✨</h3>
+        <button id="btnCloseRecModal" class="close-btn" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <video id="recPreviewVideo" controls playsinline style="width:100%;max-height:46vh;border-radius:12px;background:#000;"></video>
+        <a id="recDownloadLink" class="btn-primary full" style="text-align:center;text-decoration:none;display:block;" download="2027-fireworks.webm">⬇️ 保存视频到设备</a>
+        <p class="hint">
+          提示：<code>.webm</code> 可用 Chrome/Edge/剪映/VLC 打开；iPhone 如需直接存相册 <code>.mp4</code>，推荐开启纯净模式后用系统「屏幕录制」。
+        </p>
       </div>
     </div>
   </div>

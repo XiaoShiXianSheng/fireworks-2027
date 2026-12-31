@@ -29,6 +29,11 @@
   const gestureLabel = document.getElementById('gestureLabel');
   const recBadge = document.getElementById('recBadge');
   const recText = document.getElementById('recText');
+  const recModal = document.getElementById('recModal');
+  const recPreviewVideo = document.getElementById('recPreviewVideo');
+  const recDownloadLink = document.getElementById('recDownloadLink');
+  const btnCloseRecModal = document.getElementById('btnCloseRecModal');
+  let lastRecUrl = '';
   const payModal = document.getElementById('payModal');
   const payStatusLine = document.getElementById('payStatusLine');
   const payPrice = document.getElementById('payPrice');
@@ -791,10 +796,11 @@
     try {
       const stream = canvas.captureStream(30);
       const mimeCandidates = [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4',
         'video/webm;codecs=vp9',
         'video/webm;codecs=vp8',
         'video/webm',
-        'video/mp4',
       ];
       const mime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
       recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
@@ -806,15 +812,32 @@
         const finalMime = recorder.mimeType || mime || 'video/webm';
         const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
         const blob = new Blob(recChunks, { type: finalMime });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `2027-fireworks-${state.template}.${ext}`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        if (lastRecUrl) URL.revokeObjectURL(lastRecUrl);
+        lastRecUrl = URL.createObjectURL(blob);
+        const filename = `2027-fireworks-${state.template}.${ext}`;
+
         clearInterval(recInterval);
         recBadge.classList.add('hidden');
-        showToast('视频已保存！可直接剪辑发抖音');
+
+        // 弹窗展示视频预览 + 显式保存按钮（解决手机端静默下载无提示问题）
+        if (recPreviewVideo && recDownloadLink && recModal) {
+          recPreviewVideo.src = lastRecUrl;
+          recDownloadLink.href = lastRecUrl;
+          recDownloadLink.download = filename;
+          recDownloadLink.textContent = `⬇️ 保存视频（.${ext}）`;
+          recModal.classList.remove('hidden');
+        }
+        try {
+          const a = document.createElement('a');
+          a.href = lastRecUrl;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } catch {
+          // 若浏览器拦截自动下载，用户可在弹窗点按钮手动保存
+        }
+        showToast(`视频已生成（.${ext}），可在弹窗预览或点保存`);
       };
       recorder.start();
       recStart = Date.now();
@@ -1254,12 +1277,48 @@
     launchFinale();
   });
 
+  const WISH_POOL = [
+    '万事胜意 · 岁岁平安',
+    '新年有新愿，所念皆所成',
+    '愿你眼中总有光芒，心怀热爱',
+    '2027 奔赴下一场山海与烟火',
+    '平安喜乐，所得皆所期',
+    '愿岁月温柔，所有美好如期而至',
+    '前路浩浩荡荡，万事尽可期待',
+    '愿今年所有的遗憾，都是明年惊喜的铺垫',
+    '日有熹，月有光，富且昌，寿而康',
+    '祝你发光，也祝你自在随心',
+    '凛冬散尽，星河长明',
+    '烟火起，照人间，喜悦无边，举杯敬此年',
+  ];
+
+  const btnQuickRec = document.getElementById('btnQuickRec');
+  if (btnQuickRec) btnQuickRec.addEventListener('click', startRecording);
+
+  const btnRandomWish = document.getElementById('btnRandomWish');
+  if (btnRandomWish) {
+    btnRandomWish.addEventListener('click', () => {
+      const candidates = WISH_POOL.filter((w) => w !== inputSubText.value.trim());
+      const pick = candidates[Math.floor(Math.random() * candidates.length)] || WISH_POOL[0];
+      inputSubText.value = pick;
+      state.subText = pick;
+      heroSubtitle.textContent = pick;
+      showToast('已随机切换祝福语 ✨', 1400);
+    });
+  }
+
   document.getElementById('btnRecord').addEventListener('click', startRecording);
   document.getElementById('btnStopRec').addEventListener('click', () => {
     if (recorder && recorder.state === 'recording') {
       recorder.stop();
     }
   });
+  if (btnCloseRecModal) {
+    btnCloseRecModal.addEventListener('click', () => {
+      recModal.classList.add('hidden');
+      recPreviewVideo.pause();
+    });
+  }
 
   inputMainText.addEventListener('input', () => {
     state.mainText = inputMainText.value.trim() || '2027';
