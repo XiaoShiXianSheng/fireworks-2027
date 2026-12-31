@@ -42,6 +42,9 @@
   const inputPhotos = document.getElementById('inputPhotos');
   const photoPreview = document.getElementById('photoPreview');
 
+  // 开关：是否启用「付费解锁无水印」按钮与演示水印（设为 true 即恢复一人付收款拦截）
+  const PAYWALL_ENABLED = false;
+
   let state = {
     template: 'countdown', // countdown | photos | love
     mainText: '2027',
@@ -50,7 +53,7 @@
     photos: [], // { url, name, img }
     floatingCards: [], // 直接画进 Canvas 的照片墙卡片，确保录屏可见
     photoTimer: 0,
-    unlocked: false,
+    unlocked: !PAYWALL_ENABLED,
     soundOn: false,
     gestureOn: false,
     simTimer: null,
@@ -893,8 +896,8 @@
         });
         handsDetector.setOptions({
           maxNumHands: 1,
-          modelComplexity: 1,
-          minDetectionConfidence: 0.55,
+          modelComplexity: 0,
+          minDetectionConfidence: 0.5,
           minTrackingConfidence: 0.5,
         });
         handsDetector.onResults(onHandResults);
@@ -934,9 +937,10 @@
       } catch (err) {
         handErrorCount++;
         console.warn('[Gesture] MediaPipe send error:', err);
-        if (handErrorCount >= 3) {
-          gestureLabel.textContent = '手势推理异常，请重试或点屏幕';
-          showToast('手势识别加载异常，建议刷新重试或用点击放烟花', 3000);
+        if (handErrorCount >= 5) {
+          const reason = err && err.message ? err.message.slice(0, 24) : '浏览器限制';
+          gestureLabel.textContent = `手势不可用（${reason}），请点屏幕放烟花`;
+          showToast('当前浏览器手势模型运行受限，请直接点击/滑动屏幕放烟花', 3200);
           handLoopRunning = false;
           return;
         }
@@ -1321,6 +1325,11 @@
   }
 
   // 启动
+  if (!PAYWALL_ENABLED) {
+    watermarkEl.classList.add('hidden');
+    const unlockBtn = document.getElementById('btnUnlock');
+    if (unlockBtn) unlockBtn.classList.add('hidden');
+  }
   resize();
   updateCountdown();
   setInterval(updateCountdown, 1000);
