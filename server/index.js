@@ -1,13 +1,15 @@
 /**
  * 2027 跨年烟火大会 · 极简零依赖本地服务
  * - 托管 public/ 静态资源
+ * - 通过 HttpOnly + HMAC 签名 Cookie 绑定服务端会话 ID，拒绝信任前端自报 userId
  * - 提供 /api/pay/status 与 /api/pay/create 给前端调用一人付（opcpay）适配层
- * - 支持自动读取项目根目录 .env（无需额外安装 dotenv）
+ * - 当 PAY_MODE=opcpay 且缺少关键配置时，启动即明确报错（Fail-Closed）
  */
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getPayStatus, createPayOrder } from './opcpay-adapter.js';
 
@@ -19,6 +21,16 @@ const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 loadDotEnv(path.join(ROOT_DIR, '.env'));
 
 const PORT = Number(process.env.PORT || 3088);
+const SESSION_COOKIE = 'fw2027_sid';
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+// 真实支付模式下强制校验必要配置，防止配置错误静默降级
+if (process.env.PAY_MODE === 'opcpay') {
+  if (!process.env.opcpay_api_key || !process.env.OPCPAY_SKU_ID) {
+    console.error('[FATAL] PAY_MODE=opcpay 时必须在 .env 中配置 opcpay_api_key 和 OPCPAY_SKU_ID');
+    process.exit(1);
+  }
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -47,6 +59,59 @@ function loadDotEnv(envPath) {
       process.env[key] = val;
     }
   }
+}
+
+function signSessionId(sid) {
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(sid).digest('hex').slice(0, 24);
+  return `${sid}.${sig}`;
+}
+
+function verifySessionCookie(rawValue) {
+  if (!rawValue || typeof rawValue !== 'string') return null;
+  const parts = rawValue.split('.');
+  if (parts.length !== 2) return null;
+  const [sid, sig] = parts;
+  if (!/^[a-zA-Z0-9_-]{12,64}$/.test(sid)) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(sid).digest('hex').slice(0, 24);
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return sid;
+}
+
+function parseCookies(header) {
+  const map = {};
+  if (!header) return map;
+  for (const item of header.split(';')) {
+    const idx = item.indexOf('=');
+    if (idx === -1) continue;
+    const k = item.slice(0, idx).trim();
+    const v = item.slice(idx + 1).trim();
+    map[k] = decodeURIComponent(v);
+  }
+  return map;
+}
+
+function getOrCreateSession(req, res) {
+  const cookies = parseCookies(req.headers.cookie);
+  const verified = verifySessionCookie(cookies[SESSION_COOKIE]);
+  if (verified) return verified;
+
+  const sid = 's_' + crypto.randomBytes(16).toString('base64url');
+  const signed = signSessionId(sid);
+  const isHttps = req.headers['x-forwarded-proto'] === 'https';
+  const cookieStr = [
+    `${SESSION_COOKIE}=${encodeURIComponent(signed)}`,
+    'HttpOnly',
+    'Path=/',
+    'SameSite=Lax',
+    'Max-Age=2592000',
+    isHttps ? 'Secure' : '',
+  ]
+    .filter(Boolean)
+    .join('; ');
+  res.setHeader('Set-Cookie', cookieStr);
+  return sid;
 }
 
 function sendJson(res, code, data) {
@@ -80,38 +145,25 @@ function readJsonBody(req) {
   });
 }
 
-function sanitizeUserId(val) {
-  const s = String(val || '').trim();
-  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(s)) {
-    return null;
-  }
-  return s;
-}
-
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
   if (url.pathname === '/api/pay/status' && req.method === 'GET') {
-    const userId = sanitizeUserId(url.searchParams.get('userId'));
-    if (!userId) {
-      return sendJson(res, 400, { error: 'userId 非法' });
-    }
+    const userId = getOrCreateSession(req, res);
     const status = await getPayStatus(userId);
-    return sendJson(res, 200, status);
+    return sendJson(res, status.error ? 503 : 200, status);
   }
 
   if (url.pathname === '/api/pay/create' && req.method === 'POST') {
     try {
+      const userId = getOrCreateSession(req, res);
       const body = await readJsonBody(req);
-      const userId = sanitizeUserId(body.userId);
-      if (!userId) {
-        return sendJson(res, 400, { error: 'userId 非法' });
-      }
       const template = String(body.template || 'countdown').slice(0, 24);
-      const result = await createPayOrder({ userId, template });
+      const idempotencyKey = body.idempotencyKey ? String(body.idempotencyKey) : undefined;
+      const result = await createPayOrder({ userId, template, idempotencyKey });
       return sendJson(res, result.ok ? 200 : 400, result);
     } catch (err) {
-      return sendJson(res, 400, { error: err instanceof Error ? err.message : '请求失败' });
+      return sendJson(res, 400, { ok: false, unlocked: false, message: err instanceof Error ? err.message : '请求失败' });
     }
   }
 

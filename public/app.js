@@ -39,21 +39,21 @@
   const inputPhotos = document.getElementById('inputPhotos');
   const photoPreview = document.getElementById('photoPreview');
 
-  // 状态管理
-  const state = {
+  let state = {
     template: 'countdown', // countdown | photos | love
     mainText: '2027',
     subText: '万事胜意 · 岁岁平安',
     targetName: '',
-    photos: [], // { url, name }
+    photos: [], // { url, name, img }
+    floatingCards: [], // 直接画进 Canvas 的照片墙卡片，确保录屏可见
     photoTimer: 0,
     unlocked: false,
     soundOn: false,
     gestureOn: false,
     simTimer: null,
-    userId: getOrCreateUserId(),
     payConfig: { mode: 'demo', price: '9.9', planName: '2027 跨年无水印定制包' },
     lastLaunchTime: 0,
+    pendingIdempotencyKey: '',
   };
 
   let W = 0;
@@ -76,17 +76,8 @@
   let handsStream = null;
   let handsDetector = null;
   let handLoopRunning = false;
+  let handInFlight = false;
   let lastGestureAction = 0;
-
-  function getOrCreateUserId() {
-    const key = 'fw2027_uid';
-    let uid = localStorage.getItem(key);
-    if (!uid) {
-      uid = 'u_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-      localStorage.setItem(key, uid);
-    }
-    return uid;
-  }
 
   function showToast(msg, ms = 2200) {
     toastEl.textContent = msg;
@@ -396,28 +387,87 @@
     playBoom(0.12);
   }
 
-  // 照片墙漂浮卡片
+  // 照片墙卡片（直接绘制进 Canvas，确保录屏能完整导出照片与文案）
   function spawnPhotoCard() {
     if (state.template !== 'photos' || state.photos.length === 0) return;
     const item = state.photos[Math.floor(Math.random() * state.photos.length)];
-    const card = document.createElement('div');
-    card.className = 'photo-card';
-    card.style.left = `${8 + Math.random() * 68}%`;
-    card.style.bottom = `-160px`;
-    card.style.setProperty('--rot', `${-10 + Math.random() * 20}deg`);
-    card.style.setProperty('--rot2', `${-8 + Math.random() * 16}deg`);
+    if (!item.img || !item.img.complete) return;
+    const w = Math.max(118, Math.min(182, W * 0.22));
+    state.floatingCards.push({
+      img: item.img,
+      caption: state.subText || '2027 新年快乐',
+      x: W * (0.14 + Math.random() * 0.72),
+      y: H + w,
+      vy: 0.9 + Math.random() * 0.45,
+      rot: (-10 + Math.random() * 20) * (Math.PI / 180),
+      vrot: (-0.0008 + Math.random() * 0.0016),
+      w,
+      h: w * 0.75,
+      born: Date.now(),
+      life: 11000,
+    });
+    if (state.floatingCards.length > 8) {
+      state.floatingCards.shift();
+    }
+  }
 
-    const img = document.createElement('img');
-    img.src = item.url;
-    img.alt = item.name || '回忆照片';
-    const caption = document.createElement('span');
-    caption.textContent = state.subText || '2027 新年快乐';
+  function drawFloatingCards() {
+    if (!state.floatingCards.length) return;
+    const now = Date.now();
+    ctx.globalCompositeOperation = 'source-over';
+    for (let i = state.floatingCards.length - 1; i >= 0; i--) {
+      const c = state.floatingCards[i];
+      const age = now - c.born;
+      if (age > c.life || c.y < -c.h - 80) {
+        state.floatingCards.splice(i, 1);
+        continue;
+      }
+      c.y -= c.vy;
+      c.rot += c.vrot;
+      const t = age / c.life;
+      const alpha = t < 0.12 ? t / 0.12 : t > 0.8 ? (1 - t) / 0.2 : 1;
 
-    card.appendChild(img);
-    card.appendChild(caption);
-    photoLayer.appendChild(card);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(0.95, alpha));
+      ctx.translate(c.x, c.y);
+      ctx.rotate(c.rot);
 
-    setTimeout(() => card.remove(), 9200);
+      const pad = 8;
+      const boxW = c.w + pad * 2;
+      const boxH = c.h + pad + 26;
+      ctx.fillStyle = 'rgba(255, 250, 240, 0.96)';
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 10);
+      } else {
+        ctx.rect(-boxW / 2, -boxH / 2, boxW, boxH);
+      }
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.drawImage(c.img, -c.w / 2, -boxH / 2 + pad, c.w, c.h);
+
+      ctx.fillStyle = '#3a3028';
+      ctx.font = '12px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(c.caption.slice(0, 14), 0, boxH / 2 - 12);
+      ctx.restore();
+    }
+  }
+
+  function drawCanvasWatermark() {
+    if (state.unlocked) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.font = '13px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = 'rgba(255, 238, 190, 0.45)';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('演示版 · 定制无水印同款', W - 18, H - 16);
+    ctx.restore();
   }
 
   // 模板切换
@@ -428,6 +478,7 @@
     });
 
     photoLayer.innerHTML = '';
+    state.floatingCards = [];
     if (tpl === 'countdown') {
       heroBadge.textContent = '2027 跨年烟火大会';
       heroSubtitle.textContent = state.subText || '点击屏幕放烟花 · 开启手势可隔空控火';
@@ -552,6 +603,9 @@
       state.photoTimer = now;
       spawnPhotoCard();
     }
+
+    drawFloatingCards();
+    drawCanvasWatermark();
   }
 
   // 一键录制画布视频（WebM）
@@ -566,20 +620,26 @@
     }
     try {
       const stream = canvas.captureStream(30);
-      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
-      recorder = new MediaRecorder(stream, { mimeType: mime });
+      const mimeCandidates = [
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+        'video/mp4',
+      ];
+      const mime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
       recChunks = [];
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) recChunks.push(e.data);
       };
       recorder.onstop = () => {
-        const blob = new Blob(recChunks, { type: mime });
+        const finalMime = recorder.mimeType || mime || 'video/webm';
+        const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(recChunks, { type: finalMime });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `2027-fireworks-${state.template}.webm`;
+        a.download = `2027-fireworks-${state.template}.${ext}`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 4000);
         clearInterval(recInterval);
@@ -661,14 +721,16 @@
   }
 
   async function runHandLoop() {
-    if (!handLoopRunning || !handsDetector || camVideo.readyState < 2) {
-      if (handLoopRunning) requestAnimationFrame(runHandLoop);
-      return;
-    }
-    try {
-      await handsDetector.send({ image: camVideo });
-    } catch {
-      // 忽略单帧推理错误
+    if (!handLoopRunning) return;
+    if (handsDetector && camVideo.readyState >= 2 && !handInFlight) {
+      handInFlight = true;
+      try {
+        await handsDetector.send({ image: camVideo });
+      } catch {
+        // 忽略单帧推理错误
+      } finally {
+        handInFlight = false;
+      }
     }
     if (handLoopRunning) requestAnimationFrame(runHandLoop);
   }
@@ -691,12 +753,19 @@
       octx.fill();
     }
 
-    // 简单判断指尖是否张开（比较指尖到掌心距离）
+    // 使用指尖到腕部距离 > 指根到腕部距离 * 1.25 判断伸直，兼容不同镜头距离
     const wrist = lm[0];
-    const tips = [8, 12, 16, 20];
+    const pairs = [
+      [8, 6],
+      [12, 10],
+      [16, 14],
+      [20, 18],
+    ];
     let extended = 0;
-    for (const idx of tips) {
-      if (Math.hypot(lm[idx].x - wrist.x, lm[idx].y - wrist.y) > 0.28) {
+    for (const [tip, pip] of pairs) {
+      const tipDist = Math.hypot(lm[tip].x - wrist.x, lm[tip].y - wrist.y);
+      const pipDist = Math.hypot(lm[pip].x - wrist.x, lm[pip].y - wrist.y);
+      if (tipDist > pipDist * 1.22) {
         extended++;
       }
     }
@@ -732,25 +801,28 @@
     });
   }
 
-  // 一人付（opcpay）前端状态与下单逻辑
+  // 一人付（opcpay）前端状态与下单逻辑（会话由服务端 HttpOnly Cookie 维护）
   async function loadPayStatus() {
     try {
-      const res = await fetch(`/api/pay/status?userId=${encodeURIComponent(state.userId)}`);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const res = await fetch('/api/pay/status', { credentials: 'same-origin' });
       const data = await res.json();
       state.payConfig = data;
       payPrice.textContent = data.price || '9.9';
       payPlanName.textContent = data.planName || '2027 跨年无水印定制包';
-      if (data.unlocked) {
+      if (data.error) {
+        setUnlocked(false);
+        payStatusLine.textContent = `支付通道暂不可用：${data.error}`;
+      } else if (data.unlocked) {
         setUnlocked(true);
         payStatusLine.textContent = '已解锁无水印版，可直接录制导出！';
       } else if (data.mode === 'opcpay') {
         payStatusLine.textContent = '已连接「一人付」支付宝收款通道（实时直达）。';
       } else {
-        payStatusLine.textContent = '当前为本地演示模式（未配置一人付 .env 密钥），点下方可体验解锁流程。';
+        payStatusLine.textContent = '当前为本地演示模式（未启用真实收款），点下方可体验解锁流程。';
       }
     } catch {
-      payStatusLine.textContent = '未检测到本地后端服务（纯静态演示模式），仍可预览全部模板。';
+      setUnlocked(false);
+      payStatusLine.textContent = '未连接到后端服务，当前仅限带水印预览（请运行 node server/index.js）。';
     }
   }
 
@@ -758,19 +830,24 @@
     state.unlocked = Boolean(val);
     watermarkEl.classList.toggle('hidden', state.unlocked);
     const btn = document.getElementById('btnUnlock');
-    if (state.unlocked) {
-      btn.textContent = '✅ 已解锁';
-    }
+    btn.textContent = state.unlocked ? '✅ 已解锁' : '✨ 解锁无水印';
   }
 
   async function handlePayClick() {
+    if (!state.pendingIdempotencyKey) {
+      state.pendingIdempotencyKey =
+        window.crypto && crypto.randomUUID
+          ? crypto.randomUUID()
+          : 'fw_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    }
     try {
       const res = await fetch('/api/pay/create', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: state.userId,
           template: state.template,
+          idempotencyKey: state.pendingIdempotencyKey,
         }),
       });
       const data = await res.json();
@@ -779,18 +856,21 @@
         payStatusLine.textContent = '已打开一人付收银台，支付完成后点「我已支付，刷新权益」。';
         return;
       }
-      if (data.unlocked) {
+      if (res.ok && data.unlocked && data.mode === 'demo') {
+        state.pendingIdempotencyKey = '';
         setUnlocked(true);
         payModal.classList.add('hidden');
         showToast('演示模式已解锁无水印！');
         return;
       }
+      // 真实模式下严格 Fail-Closed，绝不误解锁
+      setUnlocked(false);
       payDebugNote.classList.remove('hidden');
-      payDebugNote.textContent = data.message || '请在 server/.env 配置一人付（opcpay）参数后启用真实收款。';
+      payDebugNote.textContent = data.message || '下单失败，请稍后重试或联系店主。';
     } catch {
-      setUnlocked(true);
-      payModal.classList.add('hidden');
-      showToast('纯静态演示已临时去水印（接入后端后需真实付款）');
+      setUnlocked(false);
+      payDebugNote.classList.remove('hidden');
+      payDebugNote.textContent = '网络或后端服务异常，无法发起支付（已保持水印保护）。';
     }
   }
 
@@ -906,16 +986,18 @@
   inputPhotos.addEventListener('change', () => {
     const files = Array.from(inputPhotos.files || []).slice(0, 6);
     state.photos.forEach((p) => URL.revokeObjectURL(p.url));
-    state.photos = files.map((file) => ({
-      url: URL.createObjectURL(file),
-      name: file.name,
-    }));
+    state.photos = files.map((file) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.src = url;
+      return { url, name: file.name, img };
+    });
     photoPreview.innerHTML = '';
     state.photos.forEach((p) => {
-      const img = document.createElement('img');
-      img.src = p.url;
-      img.alt = p.name;
-      photoPreview.appendChild(img);
+      const el = document.createElement('img');
+      el.src = p.url;
+      el.alt = p.name;
+      photoPreview.appendChild(el);
     });
     if (state.photos.length) {
       applyTemplate('photos');
