@@ -54,7 +54,7 @@
     floatingCards: [], // 直接画进 Canvas 的照片墙卡片，确保录屏可见
     photoTimer: 0,
     unlocked: !PAYWALL_ENABLED,
-    soundOn: false,
+    soundOn: true,
     gestureOn: false,
     simTimer: null,
     payConfig: { mode: 'demo', price: '9.9', planName: '2027 跨年无水印定制包' },
@@ -1166,7 +1166,9 @@
     }
   }
 
-  // 事件绑定
+  // 事件绑定（首次点击页面任意位置自动解锁浏览器音频策略）
+  document.addEventListener('pointerdown', () => ensureAudio(), { once: true });
+  document.addEventListener('touchstart', () => ensureAudio(), { once: true });
   window.addEventListener('resize', resize);
 
   canvas.addEventListener('pointerdown', (e) => {
@@ -1275,25 +1277,67 @@
     }
   });
 
+  function renderPhotoPreview() {
+    photoPreview.innerHTML = '';
+    state.photos.forEach((p, idx) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'photo-thumb';
+
+      const img = document.createElement('img');
+      img.src = p.url;
+      img.alt = p.name || `照片 ${idx + 1}`;
+      wrap.appendChild(img);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'photo-del';
+      del.textContent = '×';
+      del.title = '移除这张照片';
+      del.addEventListener('click', () => {
+        URL.revokeObjectURL(p.url);
+        state.photos.splice(idx, 1);
+        renderPhotoPreview();
+        if (state.template === 'photos') {
+          heroSubtitle.textContent = state.photos.length
+            ? '你的照片正在烟火里升空 ✨'
+            : '点右下角「定制」上传 1～6 张照片即可浮现';
+        }
+      });
+      wrap.appendChild(del);
+      photoPreview.appendChild(wrap);
+    });
+
+    if (state.photos.length < 6) {
+      const addTile = document.createElement('button');
+      addTile.type = 'button';
+      addTile.className = 'photo-add-tile';
+      addTile.innerHTML = `＋<small>${state.photos.length}/6 添加</small>`;
+      addTile.addEventListener('click', () => inputPhotos.click());
+      photoPreview.appendChild(addTile);
+    }
+  }
+
   inputPhotos.addEventListener('change', () => {
-    const files = Array.from(inputPhotos.files || []).slice(0, 6);
-    state.photos.forEach((p) => URL.revokeObjectURL(p.url));
-    state.photos = files.map((file) => {
+    const picked = Array.from(inputPhotos.files || []);
+    if (!picked.length) return;
+    const remaining = 6 - state.photos.length;
+    if (remaining <= 0) {
+      showToast('最多上传 6 张照片，可先点右上角 × 删除再添');
+      inputPhotos.value = '';
+      return;
+    }
+    const added = picked.slice(0, remaining).map((file) => {
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.src = url;
       return { url, name: file.name, img };
     });
-    photoPreview.innerHTML = '';
-    state.photos.forEach((p) => {
-      const el = document.createElement('img');
-      el.src = p.url;
-      el.alt = p.name;
-      photoPreview.appendChild(el);
-    });
+    state.photos = state.photos.concat(added);
+    inputPhotos.value = ''; // 清空，允许连续点击添加同/不同照片
+    renderPhotoPreview();
     if (state.photos.length) {
       applyTemplate('photos');
-      showToast(`已导入 ${state.photos.length} 张照片（仅本地浏览）`);
+      showToast(`已加入 ${added.length} 张（当前 ${state.photos.length}/6 张）`);
     }
   });
 
@@ -1330,6 +1374,7 @@
     const unlockBtn = document.getElementById('btnUnlock');
     if (unlockBtn) unlockBtn.classList.add('hidden');
   }
+  renderPhotoPreview();
   resize();
   updateCountdown();
   setInterval(updateCountdown, 1000);
