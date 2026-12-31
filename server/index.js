@@ -26,8 +26,8 @@ const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toSt
 
 // 真实支付模式下强制校验必要配置，防止配置错误静默降级
 if (process.env.PAY_MODE === 'opcpay') {
-  if (!process.env.opcpay_api_key || !process.env.OPCPAY_SKU_ID) {
-    console.error('[FATAL] PAY_MODE=opcpay 时必须在 .env 中配置 opcpay_api_key 和 OPCPAY_SKU_ID');
+  if (!process.env.opcpay_api_key) {
+    console.error('[FATAL] PAY_MODE=opcpay 时必须在 .env 中配置 opcpay_api_key');
     process.exit(1);
   }
 }

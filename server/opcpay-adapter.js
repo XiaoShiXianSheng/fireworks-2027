@@ -1,14 +1,14 @@
 /**
- * 一人付（opcpay，碳基圈 ai6666.com）服务端接入适配层
+ * 一人付（opcpay@0.3.5，碳基圈 ai6666.com/opcpay）服务端接入适配层
  *
- * 已按 Codex 评审 + Yapie0/opcpay 官方集成参考加固：
- * 1. 严格 Fail-Closed：当 PAY_MODE=opcpay 时，配置缺失或 SDK 调用失败直接报错，绝不降级到 demo 解锁。
- * 2. 配置项对齐官方：使用 process.env.opcpay_api_key + OPCPAY_SKU_ID + OPCPAY_CALLBACK_URL。
- * 3. 下单接口对齐官方：调用 purchase({ userId, idempotencyKey, skuId, callbackURL })，由服务端决定 skuId。
- * 4. 提醒：当前演示用 HttpOnly Cookie 会话标识 userId；正式商业化请接入真实登录系统并持久化幂等键/订单表。
+ * 已严格对照 node_modules/opcpay/index.d.ts 官方类型：
+ * 1. access(userId) -> { access_granted, decision, purchase_url, purchase_qr_code, charging_options }
+ * 2. purchase({ userId, idempotencyKey, skuId, callbackURL }) -> { status, idempotency_key, purchase_url, purchase_qr_code }
+ * 3. Fail-Closed：PAY_MODE=opcpay 时配置缺失或调用异常直接报错，绝不降级到 demo 模拟解锁。
  */
 
 import crypto from 'node:crypto';
+import { opcpay } from 'opcpay';
 
 const unlockedDemoUsers = new Set();
 
@@ -18,21 +18,13 @@ function isOpcpayMode() {
 
 function getOpcpayConfigError() {
   if (!process.env.opcpay_api_key) {
-    return '缺少环境变量 opcpay_api_key（请在 .env 中配置）';
-  }
-  if (!process.env.OPCPAY_SKU_ID) {
-    return '缺少环境变量 OPCPAY_SKU_ID（需在服务端固定 SKU，防止前端篡改）';
+    return '缺少环境变量 opcpay_api_key（请在 .env 或 Vercel 环境变量中配置）';
   }
   return null;
 }
 
-async function loadOpcpayClient() {
-  const mod = await import('opcpay');
-  const OpcpayCtor = mod.opcpay || mod.default;
-  if (typeof OpcpayCtor !== 'function') {
-    throw new Error('opcpay 包导出异常，请核对 Yapie0/opcpay SDK 版本');
-  }
-  return new OpcpayCtor();
+function getClient() {
+  return new opcpay({ apiKey: process.env.opcpay_api_key });
 }
 
 export function getPublicPlanInfo() {
@@ -57,22 +49,18 @@ export async function getPayStatus(userId) {
     }
 
     try {
-      const client = await loadOpcpayClient();
-      if (typeof client.access !== 'function') {
-        throw new Error('opcpay 实例缺少 access() 方法，请核对 SDK 版本');
-      }
-      const access = await client.access(userId);
-      // 严格判断返回结果，不盲目宽松吞掉异常状态
-      const unlocked = Boolean(
-        access === true ||
-          access?.hasAccess === true ||
-          access?.active === true ||
-          access?.allowed === true
-      );
+      const pay = getClient();
+      const access = await pay.access(userId);
+      const firstOption = access.charging_options?.[0];
       return {
         mode: 'opcpay',
-        unlocked,
-        ...plan,
+        unlocked: Boolean(access.access_granted),
+        decision: access.decision,
+        capabilityStatus: access.capability_status,
+        purchaseUrl: access.purchase_url || null,
+        purchaseQrCode: access.purchase_qr_code || null,
+        planName: firstOption?.display_name || plan.planName,
+        price: firstOption?.price || plan.price,
       };
     } catch (err) {
       return {
@@ -108,9 +96,11 @@ export async function createPayOrder({ userId, template, idempotencyKey }) {
     }
 
     try {
-      const client = await loadOpcpayClient();
-      if (typeof client.purchase !== 'function') {
-        throw new Error('opcpay 实例缺少 purchase() 方法，请安装最新 Yapie0/opcpay 并核对文档');
+      const pay = getClient();
+      let skuId = process.env.OPCPAY_SKU_ID || undefined;
+      if (!skuId) {
+        const product = await pay.product();
+        skuId = product.charging_options?.[0]?.sku_id;
       }
 
       const key =
@@ -118,23 +108,22 @@ export async function createPayOrder({ userId, template, idempotencyKey }) {
           ? idempotencyKey
           : crypto.randomUUID();
 
-      const purchaseRes = await client.purchase({
+      const purchaseRes = await pay.purchase({
         userId,
         idempotencyKey: key,
-        skuId: process.env.OPCPAY_SKU_ID,
+        skuId,
         callbackURL: process.env.OPCPAY_CALLBACK_URL || undefined,
       });
 
-      const checkoutUrl =
-        purchaseRes?.checkoutUrl || purchaseRes?.payUrl || purchaseRes?.url || null;
-
-      if (!checkoutUrl) {
+      const checkoutUrl = purchaseRes.purchase_url || null;
+      if (!checkoutUrl && !purchaseRes.purchase_qr_code) {
         return {
           ok: false,
           mode: 'opcpay',
           unlocked: false,
-          idempotencyKey: key,
-          message: '一人付 purchase() 未返回支付跳转链接，请检查返回结构与回调配置。',
+          status: purchaseRes.status,
+          idempotencyKey: purchaseRes.idempotency_key || key,
+          message: purchaseRes.message || '一人付未返回支付链接或二维码，请确认支付宝商户审核状态。',
           ...plan,
         };
       }
@@ -143,10 +132,14 @@ export async function createPayOrder({ userId, template, idempotencyKey }) {
         ok: true,
         mode: 'opcpay',
         unlocked: false,
-        idempotencyKey: key,
+        status: purchaseRes.status,
+        idempotencyKey: purchaseRes.idempotency_key || key,
         checkoutUrl,
+        purchaseQrCode: purchaseRes.purchase_qr_code || null,
+        expireTime: purchaseRes.expire_time || null,
         template,
-        ...plan,
+        planName: purchaseRes.charging_option?.display_name || plan.planName,
+        price: purchaseRes.charging_option?.price || plan.price,
       };
     } catch (err) {
       return {
