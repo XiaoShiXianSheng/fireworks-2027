@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>2027 跨年烟火大会 · 手势定制版</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- 电影级视频背景底层（支持 Flow / 实拍 MP4 底片无缝嵌入） -->
+  <video id="bgVideo" class="bg-video hidden" autoplay loop muted playsinline preload="none"></video>
+  <div id="bgVignette" class="bg-vignette"></div>
+
+  <!-- 主烟火画布 -->
+  <canvas id="scene"></canvas>
+
+  <!-- 照片墙浮层（模板 2 使用） -->
+  <div id="photoLayer" class="photo-layer" aria-hidden="true"></div>
+
+  <!-- 演示版水印（解锁无水印后隐藏） -->
+  <div id="watermark" class="watermark">演示版 · 定制无水印同款</div>
+
+  <!-- 顶部标题与倒计时 -->
+  <header id="heroHud" class="hero-hud">
+    <div id="heroBadge" class="hero-badge">2027 跨年烟火大会</div>
+    <div id="countdownBox" class="countdown-box">
+      <div class="time-cell"><span id="cdHours">00</span><small>时</small></div>
+      <span class="time-sep">:</span>
+      <div class="time-cell"><span id="cdMins">00</span><small>分</small></div>
+      <span class="time-sep">:</span>
+      <div class="time-cell"><span id="cdSecs">00</span><small>秒</small></div>
+    </div>
+    <p id="heroSubtitle" class="hero-subtitle">点击屏幕放烟花 · 开启手势可隔空控火</p>
+  </header>
+
+  <!-- 倒数 5 秒大字浮层 -->
+  <div id="bigCount" class="big-count hidden">5</div>
+
+  <!-- 摄像头手势预览小窗 -->
+  <div id="camBox" class="cam-box hidden">
+    <video id="camVideo" autoplay playsinline muted></video>
+    <canvas id="camOverlay"></canvas>
+    <span id="gestureLabel" class="gesture-label">手势检测中…</span>
+  </div>
+
+  <!-- 录屏状态提示 -->
+  <div id="recBadge" class="rec-badge hidden">
+    <span class="rec-dot"></span>
+    <span id="recText">录制中 00:00</span>
+    <button id="btnStopRec" type="button">停止并保存</button>
+  </div>
+
+  <!-- 底部控制栏（可一键隐藏用于录屏） -->
+  <div id="bottomBar" class="bottom-bar">
+    <button class="chip active" data-tpl="countdown" type="button">🎆 2027倒计时</button>
+    <button class="chip" data-tpl="photos" type="button">📸 照片回忆墙</button>
+    <button class="chip" data-tpl="love" type="button">💗 爱心表白版</button>
+    <button id="btnGesture" class="btn-icon" type="button" title="开启摄像头手势控制">✋ 手势</button>
+    <button id="btnSound" class="btn-icon" type="button" title="开启/关闭音效">🔊 音效</button>
+    <button id="btnPanel" class="btn-icon" type="button" title="定制文案与照片">⚙️ 定制</button>
+    <button id="btnQuickRec" class="btn-icon" type="button" title="直接录制导出视频">⏺ 录视频导出</button>
+    <button id="btnClean" class="btn-icon" type="button" title="隐藏UI纯净录屏">🎬 纯净</button>
+    <button id="btnUnlock" class="btn-primary" type="button">✨ 解锁无水印</button>
+  </div>
+
+  <!-- 纯净模式恢复按钮 -->
+  <button id="btnShowHud" class="show-hud-btn hidden" type="button">显示控制栏</button>
+
+  <!-- 侧边定制抽屉 -->
+  <aside id="drawer" class="drawer hidden" aria-label="定制面板">
+    <div class="drawer-head">
+      <h2>定制你的 2027 烟火</h2>
+      <button id="btnCloseDrawer" class="close-btn" type="button">✕</button>
+    </div>
+
+    <div class="drawer-body">
+      <label class="field">
+        <span>粒子主字（如 2027 / 名字）</span>
+        <input id="inputMainText" type="text" maxlength="10" value="2027" placeholder="最多 10 个字" />
+      </label>
+
+      <label class="field">
+        <span style="display:flex;justify-content:space-between;align-items:center;">
+          <span>祝福副文案（可选身份自动生成，也可手改）</span>
+          <button id="btnRandomWish" type="button" style="border:1px solid rgba(247,210,122,0.4);background:rgba(247,210,122,0.12);color:#f7d27a;border-radius:999px;padding:2px 8px;font-size:11px;cursor:pointer;">🎲 随机一句</button>
+        </span>
+        <div id="roleChips" style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0;">
+          <button type="button" class="chip active" data-role="general" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(247,210,122,0.4);background:rgba(247,210,122,0.16);color:#f7d27a;cursor:pointer;">通用</button>
+          <button type="button" class="chip" data-role="lover" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">恋人</button>
+          <button type="button" class="chip" data-role="bestie" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">闺蜜</button>
+          <button type="button" class="chip" data-role="family" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">家人</button>
+          <button type="button" class="chip" data-role="friend" style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#f7f4eb;cursor:pointer;">朋友</button>
+        </div>
+        <input id="inputSubText" type="text" maxlength="28" value="万事胜意 · 岁岁平安" placeholder="一句话祝福" />
+      </label>
+
+      <label class="field">
+        <span>对方昵称（表白/闺蜜版用）</span>
+        <input id="inputTargetName" type="text" maxlength="10" value="" placeholder="例如：小美 / 妈妈" />
+      </label>
+
+      <div class="field">
+        <span>上传回忆照片（最多 6 张，仅本地预览不上传服务器）</span>
+        <input id="inputPhotos" type="file" accept="image/*" multiple style="display:none;" />
+        <div id="photoPreview" class="photo-preview"></div>
+      </div>
+
+      <div class="field">
+        <span>背景烟火底片（可选：导入实拍或 Flow 视频）</span>
+        <input id="inputBgVideo" type="file" accept="video/mp4,video/webm,video/*" style="display:none;" />
+        <div class="row-actions" style="display:flex;gap:8px;">
+          <button id="btnPickBgVideo" class="btn-sec" type="button">🎬 选择背景视频</button>
+          <button id="btnClearBgVideo" class="btn-sec hidden" type="button">清除背景视频</button>
+        </div>
+        <small id="bgVideoFileName" style="font-size:11px;color:rgba(247,244,235,0.6);">当前使用默认模板烟火底片</small>
+      </div>
+
+      <div class="field row-actions">
+        <button id="btnMorphText" class="btn-sec" type="button">✨ 凝聚主字</button>
+        <button id="btnSimCountdown" class="btn-sec" type="button">⏱ 模拟5秒倒数</button>
+      </div>
+
+      <div class="field">
+        <button id="btnFinale" class="btn-sec" type="button">🎇 齐射烟火大赏</button>
+      </div>
+
+      <p class="hint">
+        <strong>打不开或手势受限？</strong>若从微信/抖音内点开，请点右上角选择<strong>「在浏览器中打开」</strong>（推荐 Safari / Chrome）。关闭手势仍可直接点击/滑动屏幕放烟花。
+      </p>
+      <p class="hint">
+        <strong>手势说明：</strong>张开手掌＝绽放大烟花；食指移动＝拖尾连发；握拳一次＝凝聚主字（松手可再触发）；比耶＝爱心齐射。
+      </p>
+    </div>
+  </aside>
+
+  <!-- 解锁 / 一人付（opcpay）弹窗 -->
+  <div id="payModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="payTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="payTitle">解锁无水印高清定制版</h3>
+        <button id="btnClosePay" class="close-btn" type="button">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="price-box">
+          <div class="price-tag">¥ <span id="payPrice">9.9</span></div>
+          <div class="price-desc">
+            <strong id="payPlanName">2027 跨年无水印定制包</strong>
+            <p>去水印 · 全部 3 套模板 · 本地照片墙 · 高清视频录制</p>
+          </div>
+        </div>
+
+        <div id="payStatusLine" class="status-line">正在检测支付通道状态…</div>
+
+        <div class="pay-actions">
+          <button id="btnPayNow" class="btn-primary full" type="button">立即通过「一人付」支付</button>
+          <button id="btnCheckAccess" class="btn-sec full" type="button">我已支付，刷新权益</button>
+        </div>
+
+        <div id="payDebugNote" class="hint hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 录屏导出预览弹窗 -->
+  <div id="recModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="recModalTitle">视频已生成 ✨</h3>
+        <button id="btnCloseRecModal" class="close-btn" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <video id="recPreviewVideo" controls playsinline style="width:100%;max-height:46vh;border-radius:12px;background:#000;"></video>
+        <a id="recDownloadLink" class="btn-primary full" style="text-align:center;text-decoration:none;display:block;" download="2027-fireworks.webm">⬇️ 保存视频到设备</a>
+        <p class="hint">
+          提示：<code>.webm</code> 可用 Chrome/Edge/剪映/VLC 打开；iPhone 如需直接存相册 <code>.mp4</code>，推荐开启纯净模式后用系统「屏幕录制」。
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 轻提示 -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
